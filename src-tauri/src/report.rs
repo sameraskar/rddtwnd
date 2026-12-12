@@ -256,7 +256,7 @@ mod tests {
         );
         assert!(!url.contains(' '), "a query value cannot carry a raw space");
         assert!(url.contains("body="));
-        assert!(url.contains("RddtWnd%3A%201.1.0"));
+        assert!(url.contains("RddtWnd%3A%200.1.0"));
         assert!(url.contains("rddtwnd-support-20261212T101500Z.zip"));
     }
 

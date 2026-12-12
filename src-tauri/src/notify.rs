@@ -2,8 +2,8 @@
 //!
 //! Not through the notification plugin: on Windows its backend runs the real
 //! WinRT call on a background task and throws the result away, so every
-//! failure looked like a success. That is how 1.1.0 logged "notification
-//! shown" on SAM_11 for a toast that never appeared. notify-rust is the same
+//! failure looked like a success. That is how the log once recorded
+//! "notification shown" for a toast that never appeared. notify-rust is the same
 //! call the plugin made, minus the discarded result, so the log now carries
 //! the real outcome: accepted by Windows, or failed with the error and its
 //! HRESULT.

@@ -1,7 +1,7 @@
 //! WebView2 event handlers installed directly on the CoreWebView2.
 //!
 //! The Tauri navigation and download callbacks never fire for some reddit.com
-//! interactions (a github.com click produced no blocked line on 0.1.1, and
+//! interactions (a github.com click reached the page but no blocked line, and
 //! blob-URL attachments arrived nameless), so the same jobs are done one layer
 //! down, where WebView2 reports every new window and every download with its
 //! suggested name. The Tauri on_navigation handler stays as a fallback for
