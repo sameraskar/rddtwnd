@@ -93,8 +93,11 @@ fn decide(
 mod tests {
     use super::*;
 
-    fn state(kind: COREWEBVIEW2_PERMISSION_KIND, url: &tauri::Url) -> Option<i32> {
-        decide(kind, url).map(|state| state.0)
+    const REDDIT: &str = "https://www.reddit.com/r/rust";
+
+    fn denied(kind: COREWEBVIEW2_PERMISSION_KIND, url: &str) -> bool {
+        let url: tauri::Url = url.parse().expect("url");
+        decide(kind, &url).is_some_and(|state| state.0 == COREWEBVIEW2_PERMISSION_STATE_DENY.0)
     }
 
     fn denied_kinds() -> [COREWEBVIEW2_PERMISSION_KIND; 5] {
@@ -109,16 +112,8 @@ mod tests {
 
     #[test]
     fn microphone_and_camera_are_denied_even_on_reddit() {
-        let reddit: tauri::Url = "https://www.reddit.com/r/rust".parse().expect("reddit url");
-        for kind in [
-            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-            COREWEBVIEW2_PERMISSION_KIND_CAMERA,
-        ] {
-            assert_eq!(
-                state(kind, &reddit),
-                Some(COREWEBVIEW2_PERMISSION_STATE_DENY.0)
-            );
-        }
+        assert!(denied(COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, REDDIT));
+        assert!(denied(COREWEBVIEW2_PERMISSION_KIND_CAMERA, REDDIT));
     }
 
     #[test]
@@ -130,22 +125,15 @@ mod tests {
             "https://accounts.example.com/",
         ];
         for host in hosts {
-            let url: tauri::Url = host.parse().expect("url");
             for kind in denied_kinds() {
-                assert_eq!(
-                    state(kind, &url),
-                    Some(COREWEBVIEW2_PERMISSION_STATE_DENY.0),
-                    "{host} kind {}",
-                    kind.0
-                );
+                assert!(denied(kind, host), "{host} kind {}", kind.0);
             }
         }
     }
 
     #[test]
     fn unknown_kinds_are_left_to_the_webview_default() {
-        let reddit: tauri::Url = "https://www.reddit.com/".parse().expect("reddit url");
-        // 0 is COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION in the Windows SDK.
-        assert_eq!(state(COREWEBVIEW2_PERMISSION_KIND(0), &reddit), None);
+        let url: tauri::Url = REDDIT.parse().expect("reddit url");
+        assert_eq!(decide(COREWEBVIEW2_PERMISSION_KIND(0), &url), None);
     }
 }

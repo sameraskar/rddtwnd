@@ -62,9 +62,7 @@ mod tests {
 
     #[test]
     fn media_hosts_are_allowed() {
-        assert!(is_allowed(&parse(
-            "https://preview.redd.it/abc123.jpg?width=640"
-        )));
+        assert!(is_allowed(&parse("https://preview.redd.it/abc123.jpg?width=640")));
         assert!(is_allowed(&parse("https://i.redd.it/abc123.png")));
         assert!(is_allowed(&parse("https://www.redditstatic.com/desktop/logo.svg")));
     }
