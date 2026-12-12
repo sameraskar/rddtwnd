@@ -287,7 +287,8 @@ mod tests {
         assert_eq!(local, 2);
         assert_eq!(central, 2);
         assert_eq!(end, 1);
-        assert!(zip.windows(8).any(|window| window == b"rddtwnd.log"));
+        let name = b"rddtwnd.log";
+        assert!(zip.windows(name.len()).any(|window| window == name));
     }
 
     #[test]
