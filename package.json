@@ -1,0 +1,12 @@
+{
+  "name": "rddtwnd",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Build tooling for the RddtWnd desktop wrapper (Tauri CLI only, no frontend build step)",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

@@ -1,0 +1,286 @@
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, Wry};
+use tauri_plugin_autostart::ManagerExt;
+
+use crate::state::AppCore;
+use crate::{report, updater, windowing, zoom};
+
+const TRAY_ID: &str = "rddtwnd-tray";
+/// The tooltip RddtWnd carries when it has nothing to say.
+pub const DEFAULT_TOOLTIP: &str = "RddtWnd";
+
+pub struct TrayHandles {
+    pub keep_ready: Mutex<CheckMenuItem<Wry>>,
+    pub start_with_windows: Mutex<CheckMenuItem<Wry>>,
+    pub update_checks: Mutex<CheckMenuItem<Wry>>,
+    pub download_dialog: Mutex<CheckMenuItem<Wry>>,
+    /// One entry per zoom step, in menu order: the factor and its check item.
+    pub zoom: Mutex<Vec<(f64, CheckMenuItem<Wry>)>>,
+}
+
+pub fn build(app: &AppHandle) -> tauri::Result<()> {
+    let config = app.state::<AppCore>().config_snapshot();
+
+    let open = MenuItem::with_id(app, "open", "Open RddtWnd", true, None::<&str>)?;
+    let screenshot = MenuItem::with_id(
+        app,
+        "screenshot",
+        "Screenshot to clipboard",
+        true,
+        None::<&str>,
+    )?;
+    let keep_ready = CheckMenuItem::with_id(
+        app,
+        "keep-ready",
+        "Keep ready",
+        true,
+        config.keep_ready,
+        None::<&str>,
+    )?;
+    let start_with_windows = CheckMenuItem::with_id(
+        app,
+        "start-with-windows",
+        "Start with Windows",
+        true,
+        config.start_with_windows,
+        None::<&str>,
+    )?;
+    let check_updates = MenuItem::with_id(
+        app,
+        "check-updates",
+        "Check for updates",
+        true,
+        None::<&str>,
+    )?;
+    let download_dialog = CheckMenuItem::with_id(
+        app,
+        "download-dialog",
+        "Download complete dialog",
+        true,
+        config.download_complete_dialog,
+        None::<&str>,
+    )?;
+    let update_checks = CheckMenuItem::with_id(
+        app,
+        "check-updates-auto",
+        "Check for updates automatically",
+        true,
+        config.update_check_enabled,
+        None::<&str>,
+    )?;
+    let send_log = MenuItem::with_id(app, "send-log", "Save log for support", true, None::<&str>)?;
+    let downloads = MenuItem::with_id(
+        app,
+        "downloads-folder",
+        "Open Downloads folder",
+        true,
+        None::<&str>,
+    )?;
+    let destroy_now = MenuItem::with_id(app, "destroy-now", "Destroy now", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit RddtWnd", true, None::<&str>)?;
+    let first_separator = PredefinedMenuItem::separator(app)?;
+    let second_separator = PredefinedMenuItem::separator(app)?;
+
+    let mut zoom_items: Vec<(f64, CheckMenuItem<Wry>)> = Vec::new();
+    let mut zoom_menu = SubmenuBuilder::new(app, "Zoom");
+    for factor in zoom::STEPS {
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("zoom-{}", zoom::percent(factor)),
+            format!("{}%", zoom::percent(factor)),
+            true,
+            zoom::is_current(config.zoom_factor, factor),
+            None::<&str>,
+        )?;
+        zoom_menu = zoom_menu.item(&item);
+        zoom_items.push((factor, item));
+    }
+    let zoom_menu = zoom_menu.build()?;
+
+    let menu = MenuBuilder::new(app)
+        .items(&[
+            &open,
+            &screenshot,
+            &first_separator,
+            &keep_ready,
+            &start_with_windows,
+            &download_dialog,
+            &zoom_menu,
+            &check_updates,
+            &update_checks,
+            &send_log,
+            &downloads,
+            &destroy_now,
+            &second_separator,
+            &quit,
+        ])
+        .build()?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip(DEFAULT_TOOLTIP)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            on_menu(app, event.id().as_ref());
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                windowing::toggle(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+
+    app.manage(TrayHandles {
+        keep_ready: Mutex::new(keep_ready),
+        start_with_windows: Mutex::new(start_with_windows),
+        update_checks: Mutex::new(update_checks),
+        download_dialog: Mutex::new(download_dialog),
+        zoom: Mutex::new(zoom_items),
+    });
+    Ok(())
+}
+
+/// Moves the checkmark to the factor in use, so the menu never shows two ticks
+/// or none. Called from every zoom change, the tray itself included.
+pub fn sync_zoom_checks(app: &AppHandle, factor: f64) {
+    let Some(handles) = app.try_state::<TrayHandles>() else {
+        return;
+    };
+    let Ok(items) = handles.zoom.lock() else {
+        return;
+    };
+    for (step, item) in items.iter() {
+        if let Err(error) = item.set_checked(zoom::is_current(factor, *step)) {
+            log::warn!("could not move a zoom checkmark: {error}");
+        }
+    }
+}
+
+/// Sets the tray tooltip. A missing tray or a refused call is logged, never
+/// fatal: the tooltip is a courtesy, not part of the download itself.
+pub fn set_tooltip(app: &AppHandle, text: &str) {
+    match app.tray_by_id(TRAY_ID) {
+        Some(tray) => {
+            if let Err(error) = tray.set_tooltip(Some(text)) {
+                log::warn!("could not set the tray tooltip: {error}");
+            }
+        }
+        None => log::warn!("no tray icon to carry the tooltip: {text}"),
+    }
+}
+
+/// Puts the plain tooltip back once a download notice has had its run.
+pub fn restore_tooltip_after(app: &AppHandle, delay: Duration) {
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(delay);
+        set_tooltip(&app, DEFAULT_TOOLTIP);
+    });
+}
+
+fn on_menu(app: &AppHandle, id: &str) {
+    match id {
+        "open" => windowing::summon(app),
+        "screenshot" => windowing::screenshot_to_clipboard(app),
+        "check-updates" => updater::check_from_menu(app),
+        "check-updates-auto" => {
+            let core = app.state::<AppCore>();
+            let wanted = !core.config_snapshot().update_check_enabled;
+            windowing::change_config(app, |config| config.update_check_enabled = wanted);
+            log::info!("automatic update checks set to {wanted}");
+            if let Some(handles) = app.try_state::<TrayHandles>() {
+                if let Ok(item) = handles.update_checks.lock() {
+                    let _ = item.set_checked(wanted);
+                }
+            }
+        }
+        "send-log" => report::save_support_log(app),
+        "destroy-now" => windowing::destroy_now(app),
+        "keep-ready" => {
+            let core = app.state::<AppCore>();
+            let wanted = !core.config_snapshot().keep_ready;
+            windowing::change_config(app, |config| config.keep_ready = wanted);
+            log::info!("keep ready set to {wanted}");
+            if let Some(handles) = app.try_state::<TrayHandles>() {
+                if let Ok(item) = handles.keep_ready.lock() {
+                    let _ = item.set_checked(wanted);
+                }
+            }
+        }
+        "start-with-windows" => {
+            let core = app.state::<AppCore>();
+            let wanted = !core.config_snapshot().start_with_windows;
+            let result = if wanted {
+                app.autolaunch().enable()
+            } else {
+                app.autolaunch().disable()
+            };
+            match result {
+                Ok(()) => {
+                    windowing::change_config(app, |config| config.start_with_windows = wanted);
+                    log::info!("start with windows set to {wanted}");
+                    if let Some(handles) = app.try_state::<TrayHandles>() {
+                        if let Ok(item) = handles.start_with_windows.lock() {
+                            let _ = item.set_checked(wanted);
+                        }
+                    }
+                }
+                Err(error) => {
+                    log::warn!("could not change start with windows: {error}");
+                    crate::notify::toast(
+                        app,
+                        "RddtWnd start with Windows",
+                        &format!("Windows refused the change: {error}"),
+                    );
+                }
+            }
+        }
+        "download-dialog" => {
+            let core = app.state::<AppCore>();
+            let wanted = !core.config_snapshot().download_complete_dialog;
+            windowing::change_config(app, |config| config.download_complete_dialog = wanted);
+            log::info!("download complete dialog set to {wanted}");
+            if let Some(handles) = app.try_state::<TrayHandles>() {
+                if let Ok(item) = handles.download_dialog.lock() {
+                    let _ = item.set_checked(wanted);
+                }
+            }
+        }
+        "downloads-folder" => {
+            let dir = app.state::<AppCore>().downloads_dir.clone();
+            let target = dir.to_string_lossy().to_string();
+            if let Err(error) =
+                tauri_plugin_opener::OpenerExt::opener(app).open_path(target, None::<&str>)
+            {
+                log::warn!("could not open downloads folder: {error}");
+            }
+        }
+        id if id.starts_with("zoom-") => {
+            let percent = id
+                .strip_prefix("zoom-")
+                .and_then(|value| value.parse::<i64>().ok());
+            match percent {
+                Some(percent) => {
+                    zoom::set(app, zoom::from_percent(percent), "tray menu");
+                }
+                None => log::warn!("unknown zoom menu id {id}"),
+            }
+        }
+        "quit" => windowing::quit(app),
+        _ => {}
+    }
+}

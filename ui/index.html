@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>RddtWnd</title>
+    <style>
+      :root {
+        color-scheme: dark light;
+        --bg: #121417;
+        --surface: #191c21;
+        --text: #edeae4;
+        --muted: #a6acb8;
+        --border: #2b3038;
+        --accent: #e9a13b;
+        --on-accent: #1a1206;
+        --radius-s: 6px;
+        --radius-l: 12px;
+        --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+        --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.4);
+        --step-1: 0.8125rem;
+        --step-2: 0.9375rem;
+        --step-3: 1.0625rem;
+        --step-4: 1.375rem;
+        --step-5: 2rem;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f6f4f1;
+          --surface: #ffffff;
+          --text: #1b1d21;
+          --muted: #5b6270;
+          --border: #e2ded8;
+          --accent: #b4580c;
+          --on-accent: #ffffff;
+          --shadow-1: 0 1px 2px rgba(27, 29, 33, 0.08);
+          --shadow-2: 0 8px 24px rgba(27, 29, 33, 0.12);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+        font-size: var(--step-2);
+        line-height: 1.5;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+      }
+      main {
+        width: 100%;
+        max-width: 30rem;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-l);
+        box-shadow: var(--shadow-2);
+        padding: 32px;
+      }
+      .mark {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 24px;
+      }
+      .mark svg {
+        width: 40px;
+        height: 40px;
+        flex: none;
+      }
+      .mark span {
+        font-size: var(--step-1);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+        font-weight: 600;
+      }
+      h1 {
+        font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+        font-size: var(--step-5);
+        line-height: 1.15;
+        letter-spacing: -0.02em;
+        font-weight: 650;
+        margin: 0 0 12px;
+      }
+      p {
+        margin: 0 0 24px;
+        color: var(--muted);
+        max-width: 34ch;
+      }
+      a.open {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 0 20px;
+        border-radius: var(--radius-s);
+        background: var(--accent);
+        color: var(--on-accent);
+        font-size: var(--step-3);
+        font-weight: 600;
+        text-decoration: none;
+        box-shadow: var(--shadow-1);
+        transition:
+          transform 140ms ease-out,
+          filter 140ms ease-out;
+      }
+      a.open:hover {
+        filter: brightness(1.08);
+      }
+      a.open:active {
+        transform: translateY(1px);
+      }
+      a.open:focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 3px;
+      }
+      small {
+        display: block;
+        margin-top: 24px;
+        font-size: var(--step-1);
+        color: var(--muted);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        a.open {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark">
+        <svg viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
+          <rect width="1024" height="1024" rx="190" fill="var(--surface)" stroke="var(--border)" stroke-width="24" />
+          <g fill="none" stroke="var(--accent)" stroke-width="100" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M370 800 V250 H470 A145 145 0 0 1 470 540 H370" />
+            <path d="M470 540 L660 800" />
+          </g>
+        </svg>
+        <span>RddtWnd</span>
+      </div>
+      <h1>This window opens Reddit</h1>
+      <p>
+        RddtWnd loads reddit.com in its own window, so this placeholder only
+        appears if the shell was started without one.
+      </p>
+      <a class="open" href="https://www.reddit.com">Open reddit.com</a>
+      <small>Unofficial wrapper. Not affiliated with Reddit.</small>
+    </main>
+  </body>
+</html>

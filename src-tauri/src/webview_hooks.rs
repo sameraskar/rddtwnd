@@ -1,0 +1,559 @@
+//! WebView2 event handlers installed directly on the CoreWebView2.
+//!
+//! The Tauri navigation and download callbacks never fire for some reddit.com
+//! interactions (a github.com click produced no blocked line on 0.1.1, and
+//! blob-URL attachments arrived nameless), so the same jobs are done one layer
+//! down, where WebView2 reports every new window and every download with its
+//! suggested name. The Tauri on_navigation handler stays as a fallback for
+//! in-page navigations; clicks are deduplicated so one click can never open
+//! the browser twice. Every step fails soft: an interface that is missing at
+//! runtime only loses the extra behaviour, never the page.
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Manager, Url, WebviewWindow};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, ICoreWebView2DownloadOperation, ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND,
+};
+use webview2_com::{
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, DownloadStartingEventHandler,
+    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
+    ProcessFailedEventHandler, StateChangedEventHandler,
+};
+use windows::core::{Interface, BOOL, PCWSTR, PWSTR};
+use windows::Win32::System::Com::CoTaskMemFree;
+
+use crate::dialogs::{self, DownloadAnswer};
+use crate::downloads::{
+    clean_file_name, file_name_from_url, live_target, name_from_content_disposition, release,
+    suggested_name,
+};
+use crate::navigation::{is_allowed, origin_label};
+use crate::notify;
+use crate::state::{AppCore, WINDOW_LABEL};
+use crate::tray;
+
+/// Two clicks this far apart with the same URI count as one click.
+pub const DEDUPE_WINDOW: Duration = Duration::from_secs(2);
+
+/// How long a download notice stays on the tray tooltip before the plain one
+/// comes back.
+const DOWNLOAD_NOTICE: Duration = Duration::from_secs(8);
+
+/// Set while the offline page is showing, so a second failed load does not send
+/// the window back to it again and again.
+static OFFLINE_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// The one narrow exception to the no-injection rule, kept from the forked
+/// shell: reddit.com swallows some clicks before WebView2 sees a navigation, so
+/// a plain http(s) anchor whose host is outside the allowlist is forwarded to
+/// `window.open`, which the NewWindowRequested handler turns into the default
+/// browser. It reads no page content, writes nothing to the DOM, sends nothing
+/// anywhere else, ignores allowlisted hosts, same-page anchors, other schemes
+/// and clicks without an anchor, and does nothing if it runs twice.
+pub const CLICK_FORWARD_TEMPLATE: &str = r#"
+(() => {
+  if (window.__rddtwndExternalLinks) return;
+  window.__rddtwndExternalLinks = true;
+  const allowed = [__ALLOWED_HOSTS__];
+  const isAllowed = (host) => {
+    const name = host.toLowerCase().replace(/\.$/, "");
+    return allowed.some((base) => name === base || name.endsWith("." + base));
+  };
+  document.addEventListener("click", (event) => {
+    let anchor = null;
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    for (const node of path) {
+      if (node && node.tagName === "A" && node.href) { anchor = node; break; }
+    }
+    if (!anchor) return;
+    let url;
+    try { url = new URL(anchor.href); } catch (_) { return; }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (isAllowed(url.hostname)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    window.open(anchor.href, "_blank");
+  }, true);
+})();
+"#;
+
+/// The allowlist in the injected script is generated from the Rust constant, so
+/// the page and the shell can never disagree about which hosts stay inside.
+pub fn click_forward_script() -> String {
+    let hosts = crate::navigation::ALLOWED_HOSTS
+        .iter()
+        .map(|host| format!("{host:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    CLICK_FORWARD_TEMPLATE.replace("__ALLOWED_HOSTS__", &hosts)
+}
+
+static LAST_EXTERNAL: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// True when the same URI was already opened for the browser inside
+/// `DEDUPE_WINDOW`. Pure so the window logic can be unit tested; the caller
+/// still records the attempt when this returns false.
+pub fn is_recent_duplicate(last: Option<(&str, Instant)>, uri: &str, now: Instant) -> bool {
+    match last {
+        Some((seen, at)) => {
+            seen == uri
+                && now
+                    .checked_duration_since(at)
+                    .is_some_and(|elapsed| elapsed < DEDUPE_WINDOW)
+        }
+        None => false,
+    }
+}
+
+fn should_open_externally(uri: &str, now: Instant) -> bool {
+    let mut last = LAST_EXTERNAL.lock().expect("external link state");
+    if is_recent_duplicate(
+        last.as_ref().map(|(seen, at)| (seen.as_str(), *at)),
+        uri,
+        now,
+    ) {
+        return false;
+    }
+    *last = Some((uri.to_string(), now));
+    true
+}
+
+/// Opens a blocked URI in the default browser, once per click even when both
+/// the WebView2 handler and the Tauri fallback report it.
+pub fn open_blocked(app: &AppHandle, url: &Url) {
+    let uri = url.as_str().to_string();
+    if !should_open_externally(&uri, Instant::now()) {
+        log::info!("external link already opened origin={}", origin_label(url));
+        return;
+    }
+    match tauri_plugin_opener::OpenerExt::opener(app).open_url(&uri, None::<&str>) {
+        Ok(()) => log::info!("opened in the default browser origin={}", origin_label(url)),
+        Err(error) => log::warn!("could not open the default browser: {error}"),
+    }
+}
+
+/// Installs the handlers on every created window, recreations included.
+pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
+    let hook_app = app.clone();
+    let nav_app = app.clone();
+    let failed_app = app.clone();
+    let download_app = app.clone();
+    let downloads_dir = downloads_dir.to_path_buf();
+
+    let result = window.with_webview(move |platform| {
+        let controller = platform.controller();
+        let core = match unsafe { controller.CoreWebView2() } {
+            Ok(core) => core,
+            Err(error) => {
+                log::warn!("webview hooks not installed, no core webview: {error}");
+                return;
+            }
+        };
+
+        log::info!("downloads folder: {}", downloads_dir.display());
+        install_click_forwarding(&core);
+
+        let new_window_handler =
+            NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else { return Ok(()) };
+                if let Err(error) = unsafe { args.SetHandled(true) } {
+                    log::warn!("could not mark the new window handled: {error}");
+                }
+                let text = read_wide(|uri| unsafe { args.Uri(uri) }).unwrap_or_default();
+                let Ok(url) = text.parse::<Url>() else {
+                    return Ok(());
+                };
+                log::info!("new window requested origin={}", origin_label(&url));
+                if is_allowed(&url) {
+                    if let Some(window) = hook_app.get_webview_window(WINDOW_LABEL) {
+                        if let Err(error) = window.navigate(url) {
+                            log::warn!("could not open the link in the window: {error}");
+                        }
+                    }
+                } else {
+                    open_blocked(&hook_app, &url);
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        if let Err(error) = unsafe { core.add_NewWindowRequested(&new_window_handler, &mut token) }
+        {
+            log::warn!("new window handler not installed: {error}");
+        }
+
+        // The startup network probe that used to decide between reddit.com and the
+        // offline page is gone: it blocked the first paint. The page now says so
+        // itself when its first load fails, and only once per outage.
+        let navigation_handler =
+            NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(sender), Some(args)) = (sender, args) else {
+                    return Ok(());
+                };
+                let mut success = BOOL(1);
+                let _ = unsafe { args.IsSuccess(&mut success) };
+                let source = read_wide(|url| unsafe { sender.Source(url) }).unwrap_or_default();
+                let host = match Url::parse(&source) {
+                    Ok(url) => url.host_str().unwrap_or_default().to_string(),
+                    Err(_) => String::new(),
+                };
+                if success.as_bool() {
+                    if crate::navigation::is_reddit_host(&host) {
+                        OFFLINE_SHOWN.store(false, Ordering::SeqCst);
+                    }
+                    return Ok(());
+                }
+                if !crate::navigation::is_reddit_host(&host)
+                    || OFFLINE_SHOWN.swap(true, Ordering::SeqCst)
+                {
+                    return Ok(());
+                }
+                log::warn!("reddit.com did not load, showing the offline page");
+                match crate::navigation::OFFLINE_PAGE.parse::<Url>() {
+                    Ok(url) => {
+                        if let Some(window) = nav_app.get_webview_window(WINDOW_LABEL) {
+                            if let Err(error) = window.navigate(url) {
+                                log::warn!("could not show the offline page: {error}");
+                            }
+                        }
+                    }
+                    Err(error) => log::warn!("the offline page address is invalid: {error}"),
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        if let Err(error) = unsafe { core.add_NavigationCompleted(&navigation_handler, &mut token) }
+        {
+            log::warn!("navigation handler not installed: {error}");
+        }
+
+        // A dead renderer process leaves a blank window with no clue. The panic
+        // hook covers the shell; this covers WebView2 itself.
+        let process_failed = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+            if let Some(args) = args.as_ref() {
+                let _ = unsafe { args.ProcessFailedKind(&mut kind) };
+            }
+            log::error!("the webview process failed (kind {})", kind.0);
+            let failed_app = failed_app.clone();
+            thread::spawn(move || {
+                if !crate::dialogs::ask_reload() {
+                    log::info!("the user kept the failed page as it is");
+                    return;
+                }
+                let reload_app = failed_app.clone();
+                let queued = failed_app.run_on_main_thread(move || {
+                    if let Some(window) = reload_app.get_webview_window(WINDOW_LABEL) {
+                        if let Err(error) = window.reload() {
+                            log::warn!("could not reload after a process failure: {error}");
+                        }
+                    }
+                });
+                if let Err(error) = queued {
+                    log::warn!("could not queue the reload: {error}");
+                }
+            });
+            Ok(())
+        }));
+        let mut token = 0i64;
+        if let Err(error) = unsafe { core.add_ProcessFailed(&process_failed, &mut token) } {
+            log::warn!("process failed handler not installed: {error}");
+        }
+
+        let download_handler =
+            DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else { return Ok(()) };
+                let operation = unsafe { args.DownloadOperation() }.ok();
+                let url = download_url(operation.as_ref());
+                let disposition = operation.as_ref().and_then(|operation| {
+                    read_wide(|path| unsafe { operation.ContentDisposition(path) })
+                });
+                let default_path = read_wide(|path| unsafe { args.ResultFilePath(path) });
+                if let Some(path) = &default_path {
+                    log::info!("WebView2 default download path: {path}");
+                }
+                let suggested = disposition
+                    .as_deref()
+                    .and_then(name_from_content_disposition)
+                    .or_else(|| default_path.as_deref().and_then(suggested_name));
+                let name = cleaned_or_default(
+                    &suggested
+                        .or_else(|| url.as_ref().map(file_name_from_url))
+                        .unwrap_or_default(),
+                );
+                let target = live_target(&downloads_dir, &name);
+                let wide: Vec<u16> = OsStr::new(&target)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                if let Err(error) = unsafe { args.SetResultFilePath(PCWSTR(wide.as_ptr())) } {
+                    log::warn!("could not set the download target: {error}");
+                }
+                if let Err(error) = unsafe { args.SetHandled(true) } {
+                    log::warn!("could not mark the download handled: {error}");
+                }
+                log::info!("download starting, saving to {}", target.display());
+                notify::toast(
+                    &download_app,
+                    "Download started",
+                    &format!("{name} is downloading to your Downloads folder."),
+                );
+                tray::set_tooltip(&download_app, &format!("Downloading {name}"));
+                if let Some(operation) = operation {
+                    watch_download(&download_app, &operation, &name, target);
+                } else {
+                    log::warn!("download has no operation to watch, its finish is not logged");
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        match core.cast::<ICoreWebView2_4>() {
+            Ok(core4) => {
+                if let Err(error) =
+                    unsafe { core4.add_DownloadStarting(&download_handler, &mut token) }
+                {
+                    log::warn!("download handler not installed: {error}");
+                }
+            }
+            Err(error) => log::warn!("download handler not installed, no core webview 4: {error}"),
+        }
+    });
+
+    if let Err(error) = result {
+        log::warn!("webview hooks not installed, the Tauri fallback stays: {error}");
+    }
+}
+
+fn install_click_forwarding(core: &ICoreWebView2) {
+    let script: Vec<u16> = click_forward_script()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let registered =
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|error_code, _id| {
+            if error_code.is_ok() {
+                log::info!("click forwarding script registered for every new document");
+            } else {
+                log::warn!("click forwarding script not registered: {error_code:?}");
+            }
+            Ok(())
+        }));
+    if let Err(error) =
+        unsafe { core.AddScriptToExecuteOnDocumentCreated(PCWSTR(script.as_ptr()), &registered) }
+    {
+        log::warn!("click forwarding script not registered: {error}");
+    }
+
+    let executed = ExecuteScriptCompletedHandler::create(Box::new(|error_code, _result| {
+        if error_code.is_ok() {
+            log::info!("click forwarding script injected into the current page");
+        } else {
+            log::warn!("click forwarding script not injected: {error_code:?}");
+        }
+        Ok(())
+    }));
+    if let Err(error) = unsafe { core.ExecuteScript(PCWSTR(script.as_ptr()), &executed) } {
+        log::warn!("click forwarding script not injected: {error}");
+    }
+}
+
+/// Reads a WebView2 owned wide string and frees it. Every `PWSTR` the API hands
+/// back is allocated with `CoTaskMemAlloc`; reading it without freeing leaks
+/// once per event, and these events fire for every download and new window.
+pub(crate) fn read_wide(
+    get: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>,
+) -> Option<String> {
+    let mut value = PWSTR::null();
+    get(&mut value).ok()?;
+    if value.is_null() {
+        return None;
+    }
+    let text = unsafe { value.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(value.0 as *const std::ffi::c_void)) };
+    text.filter(|text| !text.is_empty())
+}
+
+fn download_url(operation: Option<&ICoreWebView2DownloadOperation>) -> Option<Url> {
+    let operation = operation?;
+    read_wide(|uri| unsafe { operation.Uri(uri) })?.parse().ok()
+}
+
+/// Toasts when the download completes or fails. The Tauri finished event no
+/// longer exists for these downloads, so the state change carries both.
+fn watch_download(
+    app: &AppHandle,
+    operation: &ICoreWebView2DownloadOperation,
+    name: &str,
+    target: PathBuf,
+) {
+    let app = app.clone();
+    let name = name.to_string();
+    let handler = StateChangedEventHandler::create(Box::new(move |sender, _args| {
+        let Some(operation) = sender else {
+            log::warn!("download state changed without an operation, the finish is not logged");
+            return Ok(());
+        };
+        let mut state = COREWEBVIEW2_DOWNLOAD_STATE(0);
+        if let Err(error) = unsafe { operation.State(&mut state) } {
+            log::warn!("could not read the download state: {error}");
+            return Ok(());
+        }
+        if state.0 == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED.0 {
+            log::info!("download finished: {name}");
+            release(&target);
+            notify::toast(
+                &app,
+                "Download complete",
+                &format!("{name} is in your Downloads folder."),
+            );
+            tray::set_tooltip(&app, &format!("Download complete: {name}"));
+            tray::restore_tooltip_after(&app, DOWNLOAD_NOTICE);
+            offer_download_dialog(&app, &name);
+        } else if state.0 == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED.0 {
+            log::warn!("download failed: {name}");
+            release(&target);
+            notify::toast(&app, "Download failed", &format!("{name} was not saved."));
+            tray::set_tooltip(&app, &format!("Download failed: {name}"));
+            tray::restore_tooltip_after(&app, DOWNLOAD_NOTICE);
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    if let Err(error) = unsafe { operation.add_StateChanged(&handler, &mut token) } {
+        log::warn!("download state handler not installed: {error}");
+    }
+}
+
+/// The guaranteed report that a download finished. Windows can refuse a toast,
+/// this dialog cannot be refused, so it runs on its own thread, names the file
+/// and offers the folder. Silence when the tray option is off or a dialog is
+/// already up.
+fn offer_download_dialog(app: &AppHandle, name: &str) {
+    let Some(core) = app.try_state::<AppCore>() else {
+        return;
+    };
+    if !core.config_snapshot().download_complete_dialog {
+        return;
+    }
+    let folder = core.downloads_dir.to_string_lossy().to_string();
+    let app = app.clone();
+    let name = name.to_string();
+    thread::spawn(move || match dialogs::download_complete(&name, &folder) {
+        Some(DownloadAnswer::OpenFolder) => {
+            if let Err(error) =
+                tauri_plugin_opener::OpenerExt::opener(&app).open_path(folder, None::<&str>)
+            {
+                log::warn!("could not open the downloads folder: {error}");
+            }
+        }
+        Some(DownloadAnswer::Close) => {}
+        None => log::info!("a download dialog is already open, nothing new to show"),
+    });
+}
+
+/// Name cleaning is shared with the Tauri fallback name logic; test it here so
+/// both callers stay honest.
+pub fn cleaned_or_default(name: &str) -> String {
+    let cleaned = clean_file_name(name);
+    if cleaned.is_empty() {
+        "download".to_string()
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn the_same_uri_inside_the_window_is_a_duplicate() {
+        let now = Instant::now();
+        assert!(!is_recent_duplicate(None, "https://x/", now));
+        assert!(is_recent_duplicate(
+            Some(("https://x/", now)),
+            "https://x/",
+            now
+        ));
+        assert!(!is_recent_duplicate(
+            Some(("https://x/", now)),
+            "https://y/",
+            now
+        ));
+    }
+
+    #[test]
+    fn the_same_uri_after_the_window_is_new_again() {
+        let now = Instant::now();
+        let later = now + DEDUPE_WINDOW;
+        assert!(!is_recent_duplicate(
+            Some(("https://x/", now)),
+            "https://x/",
+            later
+        ));
+    }
+
+    #[test]
+    fn a_clock_that_went_back_is_not_a_duplicate() {
+        let now = Instant::now();
+        assert!(!is_recent_duplicate(
+            Some(("https://x/", now + DEDUPE_WINDOW)),
+            "https://x/",
+            now
+        ));
+    }
+
+    fn allowed_hosts_in_script(script: &str) -> Vec<String> {
+        let marker = "const allowed = [";
+        let start = script
+            .find(marker)
+            .expect("the script declares its allowlist");
+        let rest = &script[start + marker.len()..];
+        let end = rest.find(']').expect("the allowlist ends");
+        rest[..end]
+            .split(',')
+            .map(|entry| entry.trim().trim_matches('"').to_string())
+            .filter(|entry| !entry.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn click_script_and_the_rust_allowlist_agree_in_both_directions() {
+        let script = click_forward_script();
+        let mut generated = allowed_hosts_in_script(&script);
+        let mut rust: Vec<String> = crate::navigation::ALLOWED_HOSTS
+            .iter()
+            .map(|host| host.to_string())
+            .collect();
+        generated.sort();
+        rust.sort();
+        assert_eq!(
+            generated, rust,
+            "the injected allowlist must be generated from the Rust constant"
+        );
+        for host in &rust {
+            assert!(
+                script.contains(&format!("\"{host}\"")),
+                "the script must allow {host}"
+            );
+        }
+        assert!(script.contains("__rddtwndExternalLinks"));
+        assert!(script.contains("window.open(anchor.href, \"_blank\")"));
+    }
+
+    #[test]
+    fn cleaned_names_fall_back_to_download() {
+        assert_eq!(cleaned_or_default("clip.mp4"), "clip.mp4");
+        assert_eq!(cleaned_or_default("  ..  "), "download");
+        assert_eq!(cleaned_or_default("a/b\\c:d"), "abcd");
+    }
+}

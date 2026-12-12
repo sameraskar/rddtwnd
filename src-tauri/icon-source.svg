@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>RddtWnd icon source</title>
+  <rect x="0" y="0" width="1024" height="1024" rx="190" ry="190" fill="#16181D"/>
+  <g fill="none" stroke="#E9A13B" stroke-width="100" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M370 800 V250 H470 A145 145 0 0 1 470 540 H370"/>
+    <path d="M470 540 L660 800"/>
+  </g>
+</svg>
