@@ -6,13 +6,22 @@ requirements, not advice.
 RddtWnd is an unofficial project. It is not made by, endorsed by or connected
 to Reddit. Do not use Reddit artwork, logos or brand assets.
 
-## Build machine
+## Build machine (standing rule, no exceptions)
 
-GitHub Actions is the only build machine. Rust, the MSVC linker, WebView2
-tooling and crate sources are never downloaded or installed on a development
-machine. Do not run `cargo build`, `cargo test`, `cargo clippy` or
-`npx tauri build` locally, and do not vendor or unpack crate sources into the
-repository. Write the code, push it, and read the Actions result.
+GitHub Actions is the only build machine. This holds for every task in this
+repository, now and in future ones, and it is settled: do not ask the owner
+again, and do not offer to install a toolchain.
+
+Rust, cargo, the MSVC linker, WebView2 tooling, the Tauri CLI and crate sources
+are never downloaded, installed, vendored or unpacked on a development machine.
+Do not run `cargo build`, `cargo test`, `cargo clippy`, `cargo fmt`,
+`cargo metadata` or `npx tauri build` locally, and do not add a local setup step
+that would need them.
+
+The loop is: write the code, run only checks that need no toolchain (reading,
+YAML and JSON parsing, plain text search), commit, push, then read the Actions
+run and fix the cause of a failure there. If a check cannot run without Rust on
+this machine, say "Not verified: <command> runs in CI" instead of running it.
 
 ## A change is done when CI is green
 
