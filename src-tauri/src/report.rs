@@ -251,9 +251,7 @@ mod tests {
     #[test]
     fn issue_form_is_prefilled_and_percent_encoded() {
         let url = issue_url("0.1.0", "rddtwnd-support-20261212T101500Z.zip");
-        assert!(
-            url.starts_with("https://github.com/sameraskar/rddtwnd/issues/new?title=")
-        );
+        assert!(url.starts_with("https://github.com/sameraskar/rddtwnd/issues/new?title="));
         assert!(!url.contains(' '), "a query value cannot carry a raw space");
         assert!(url.contains("body="));
         assert!(url.contains("RddtWnd%3A%200.1.0"));

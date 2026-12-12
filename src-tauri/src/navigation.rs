@@ -62,9 +62,13 @@ mod tests {
 
     #[test]
     fn media_hosts_are_allowed() {
-        assert!(is_allowed(&parse("https://preview.redd.it/abc123.jpg?width=640")));
+        assert!(is_allowed(&parse(
+            "https://preview.redd.it/abc123.jpg?width=640"
+        )));
         assert!(is_allowed(&parse("https://i.redd.it/abc123.png")));
-        assert!(is_allowed(&parse("https://www.redditstatic.com/desktop/logo.svg")));
+        assert!(is_allowed(&parse(
+            "https://www.redditstatic.com/desktop/logo.svg"
+        )));
     }
 
     #[test]
@@ -73,7 +77,9 @@ mod tests {
         assert!(!is_allowed(&parse("https://notreddit.com")));
         assert!(!is_allowed(&parse("https://reddit.co")));
         assert!(!is_allowed(&parse("https://example.com/reddit.com")));
-        assert!(!is_allowed(&parse("https://www.reddit.com.attacker.net/login")));
+        assert!(!is_allowed(&parse(
+            "https://www.reddit.com.attacker.net/login"
+        )));
         assert!(!is_allowed(&parse("https://redd.it.example.com")));
         assert!(!is_allowed(&parse("https://notredditstatic.com")));
         assert!(!is_allowed(&parse("https://reddit-static.com")));
