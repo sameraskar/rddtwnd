@@ -144,6 +144,24 @@ fn run(core: &ICoreWebView2, script: &[u16], reason: &'static str) {
     }
 }
 
+/// Asks a loaded page whether the skin script is present, and logs the answer
+/// with the host and path. The answer is read back by the shell; the page is
+/// not asked to send anything. `label` carries no query or credentials.
+pub fn log_presence(core: &ICoreWebView2, label: String) {
+    let probe = wide("!!(window.__rddtwnd && window.__rddtwnd.version)");
+    let checked = ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+        if error_code.is_ok() {
+            log::info!("skin presence {label}: present={result}");
+        } else {
+            log::warn!("skin presence {label}: not readable: {error_code:?}");
+        }
+        Ok(())
+    }));
+    if let Err(error) = unsafe { core.ExecuteScript(PCWSTR(probe.as_ptr()), &checked) } {
+        log::warn!("skin presence check not started: {error}");
+    }
+}
+
 /// Pushes the current settings into the live page. Called on every skin
 /// change, so the tray and the settings window apply without a reload.
 pub fn push(app: &AppHandle) {

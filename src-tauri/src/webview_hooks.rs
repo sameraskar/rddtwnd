@@ -19,9 +19,10 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2DownloadOperation, ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE,
-    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
-    COREWEBVIEW2_PROCESS_FAILED_KIND,
+    ICoreWebView2, ICoreWebView2DownloadOperation, ICoreWebView2NavigationCompletedEventArgs2,
+    ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_WEB_ERROR_STATUS,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, DownloadStartingEventHandler,
@@ -36,7 +37,7 @@ use crate::downloads::{
     clean_file_name, file_name_from_url, live_target, name_from_content_disposition, release,
     suggested_name,
 };
-use crate::navigation::{is_allowed, origin_label};
+use crate::navigation::{is_allowed, log_label, origin_label};
 use crate::notify;
 use crate::state::{AppCore, WINDOW_LABEL};
 use crate::tray;
@@ -174,6 +175,20 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                     return Ok(());
                 };
                 let uri = read_wide(|value| unsafe { args.Uri(value) }).unwrap_or_default();
+                let mut redirected = BOOL(0);
+                let mut user_initiated = BOOL(0);
+                let _ = unsafe { args.IsRedirected(&mut redirected) };
+                let _ = unsafe { args.IsUserInitiated(&mut user_initiated) };
+                match uri.parse::<Url>() {
+                    Ok(url) => log::info!(
+                        "navigation start {} allowed={} redirected={} user={}",
+                        log_label(&url),
+                        is_allowed(&url),
+                        redirected.as_bool(),
+                        user_initiated.as_bool()
+                    ),
+                    Err(_) => log::info!("navigation start with an unreadable address"),
+                }
                 if let Ok(url) = uri.parse::<Url>() {
                     if let Some(action) = crate::navigation::action_from_url(&url) {
                         if let Err(error) = unsafe { args.SetCancel(true) } {
@@ -197,6 +212,13 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                 let Some(mapped) = candidate else {
                     return Ok(());
                 };
+                if let (Ok(from), Ok(to)) = (uri.parse::<Url>(), mapped.parse::<Url>()) {
+                    log::info!(
+                        "recent first rewrote {} to {}",
+                        log_label(&from),
+                        log_label(&to)
+                    );
+                }
                 let wide: Vec<u16> = mapped.encode_utf16().chain(std::iter::once(0)).collect();
                 if let Err(error) = unsafe { args.SetCancel(true) } {
                     log::warn!("could not cancel a feed navigation: {error}");
@@ -222,7 +244,7 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                 let Ok(url) = text.parse::<Url>() else {
                     return Ok(());
                 };
-                log::info!("new window requested origin={}", origin_label(&url));
+                log::info!("new window requested {}", log_label(&url));
                 if is_allowed(&url) {
                     if let Some(window) = hook_app.get_webview_window(WINDOW_LABEL) {
                         if let Err(error) = window.navigate(url) {
@@ -251,10 +273,33 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                 let mut success = BOOL(1);
                 let _ = unsafe { args.IsSuccess(&mut success) };
                 let source = read_wide(|url| unsafe { sender.Source(url) }).unwrap_or_default();
-                let host = match Url::parse(&source) {
-                    Ok(url) => url.host_str().unwrap_or_default().to_string(),
-                    Err(_) => String::new(),
-                };
+                let parsed = Url::parse(&source).ok();
+                let host = parsed
+                    .as_ref()
+                    .and_then(|url| url.host_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let mut web_error = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+                let _ = unsafe { args.WebErrorStatus(&mut web_error) };
+                let mut http_status = 0i32;
+                if let Ok(extended) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                    let _ = unsafe { extended.HttpStatusCode(&mut http_status) };
+                }
+                let label = parsed
+                    .as_ref()
+                    .map(log_label)
+                    .unwrap_or_else(|| "unreadable address".to_string());
+                if success.as_bool() {
+                    log::info!("page load finished {label} http={http_status}");
+                } else {
+                    log::warn!(
+                        "page load failed {label} http={http_status} web_error={}",
+                        web_error.0
+                    );
+                }
+                if parsed.as_ref().is_some_and(is_allowed) {
+                    crate::skin::log_presence(&sender, label);
+                }
                 if success.as_bool() {
                     if crate::navigation::is_reddit_host(&host) {
                         OFFLINE_SHOWN.store(false, Ordering::SeqCst);

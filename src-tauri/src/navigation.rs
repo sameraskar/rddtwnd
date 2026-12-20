@@ -50,6 +50,16 @@ pub fn action_from_url(url: &Url) -> Option<&'static str> {
     }
 }
 
+/// Scheme, host and path for the navigation log. The query, the fragment and
+/// any user info are never included, so nothing typed or signed ends up in the
+/// log file.
+pub fn log_label(url: &Url) -> String {
+    match url.host_str() {
+        Some(host) => format!("{}://{}{}", url.scheme(), host, url.path()),
+        None => url.scheme().to_string(),
+    }
+}
+
 /// Scheme and host only. Never the path, never the query, never anything typed.
 pub fn origin_label(url: &Url) -> String {
     match (url.scheme(), url.host_str()) {
@@ -123,6 +133,27 @@ mod tests {
         assert_eq!(origin_label(&url), "https://accounts.example.com");
         let url = parse("https://www.reddit.com/r/rust?draft=secret");
         assert_eq!(origin_label(&url), "https://www.reddit.com");
+    }
+
+    #[test]
+    fn the_navigation_log_keeps_host_and_path_and_drops_everything_else() {
+        let url = parse("https://user:secret@www.reddit.com/login/?dest=%2F&token=abc#frag");
+        assert_eq!(log_label(&url), "https://www.reddit.com/login/");
+        let url = parse("https://www.reddit.com/r/rust/new/?sort=new");
+        assert_eq!(log_label(&url), "https://www.reddit.com/r/rust/new/");
+        let url = parse("about:blank");
+        assert_eq!(log_label(&url), "about");
+        let label = log_label(&parse("https://accounts.reddit.com/login?password=hunter2"));
+        assert!(!label.contains("hunter2") && !label.contains('?'));
+    }
+
+    #[test]
+    fn the_login_and_media_hosts_stay_inside_the_window() {
+        assert!(is_allowed(&parse("https://www.reddit.com/login/")));
+        assert!(is_allowed(&parse("https://accounts.reddit.com/login")));
+        assert!(is_allowed(&parse("https://www.reddit.com/account/login")));
+        assert!(is_allowed(&parse("https://old.reddit.com/login")));
+        assert!(is_allowed(&parse("https://www.redditstatic.com/shreddit/app.js")));
     }
 
     #[test]
