@@ -236,6 +236,63 @@ mod tests {
     use crate::config::{CardButton, FeedSort, MediaOpen, Theme, ThumbnailSide, ViewType};
     use crate::config::{MAX_FONT_SCALE, MIN_FONT_SCALE, MIN_THRESHOLD_MINUTES};
 
+    const COMMANDS: [&str; 3] = ["get_settings", "update_settings", "save_support_log"];
+
+    fn json(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).expect("valid json")
+    }
+
+    #[test]
+    fn every_settings_command_is_in_the_build_manifest_and_the_handler() {
+        let build = include_str!("../build.rs");
+        let main = include_str!("main.rs");
+        for command in COMMANDS {
+            assert!(
+                build.contains(&format!("\"{command}\"")),
+                "{command} is missing from the app manifest in build.rs"
+            );
+            assert!(
+                main.contains(&format!("settings::{command},")),
+                "{command} is missing from the invoke handler"
+            );
+        }
+        assert!(build.contains("app_manifest(tauri_build::AppManifest::new()"));
+    }
+
+    #[test]
+    fn only_the_settings_window_is_granted_the_settings_commands() {
+        let capability = json(include_str!("../capabilities/settings.json"));
+        assert_eq!(capability["identifier"], "settings");
+        assert_eq!(capability["windows"], serde_json::json!(["settings"]));
+        let granted: Vec<&str> = capability["permissions"]
+            .as_array()
+            .expect("permissions list")
+            .iter()
+            .map(|value| value.as_str().expect("permission id"))
+            .collect();
+        assert_eq!(
+            granted,
+            ["allow-get-settings", "allow-update-settings", "allow-save-support-log"]
+        );
+        assert!(
+            capability.get("remote").is_none(),
+            "the settings capability must not name a remote origin"
+        );
+    }
+
+    #[test]
+    fn the_config_enables_the_settings_capability_and_the_page_gets_none() {
+        let config = json(include_str!("../tauri.conf.json"));
+        let enabled = config["app"]["security"]["capabilities"]
+            .as_array()
+            .expect("capabilities list");
+        assert!(enabled.iter().any(|id| id == "settings"));
+        assert!(enabled.iter().any(|id| id == "default"));
+        let default = json(include_str!("../capabilities/default.json"));
+        assert_eq!(default["windows"], serde_json::json!(["main"]));
+        assert_eq!(default["permissions"], serde_json::json!([]));
+        assert!(default.get("remote").is_none());
+    }
     #[test]
     fn only_the_settings_window_label_passes_the_guard() {
         assert!(is_settings_label(SETTINGS_LABEL));
