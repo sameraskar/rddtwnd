@@ -529,7 +529,6 @@ impl Config {
             self.read_post_ids.drain(0..overflow);
         }
     }
-
 }
 
 fn clean_post_ids(ids: &[String]) -> Vec<String> {
@@ -944,7 +943,14 @@ mod tests {
             "t3_5",
             "re-reading an old id moves it to the newest position without duplicating it"
         );
-        assert_eq!(config.read_post_ids.iter().filter(|seen| *seen == "t3_5").count(), 1);
+        assert_eq!(
+            config
+                .read_post_ids
+                .iter()
+                .filter(|seen| *seen == "t3_5")
+                .count(),
+            1
+        );
     }
 
     #[test]
