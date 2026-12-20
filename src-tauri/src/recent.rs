@@ -67,10 +67,9 @@ pub fn recent_url(input: &str, enabled: bool) -> Option<String> {
     }
 
     // Custom feeds: /user/<name>/m/<feed>, /r/<name>/m/<feed> and /m/<feed>.
-    let custom_feed = (lower.len() == 4
-        && matches!(lower[0].as_str(), "r" | "user" | "u")
-        && lower[2] == "m")
-        || (lower.len() == 2 && lower[0] == "m");
+    let custom_feed =
+        (lower.len() == 4 && matches!(lower[0].as_str(), "r" | "user" | "u") && lower[2] == "m")
+            || (lower.len() == 2 && lower[0] == "m");
     if custom_feed {
         let path = format!("{}/new/", url.path().trim_end_matches('/'));
         url.set_path(&path);
@@ -306,9 +305,6 @@ mod tests {
             map("https://www.reddit.com/r/rust/Search/?q=x").as_deref(),
             Some("https://www.reddit.com/r/rust/Search/?q=x&sort=new")
         );
-        assert_eq!(
-            map("https://www.reddit.com/r/rust/comments/1/Title/"),
-            None
-        );
+        assert_eq!(map("https://www.reddit.com/r/rust/comments/1/Title/"), None);
     }
 }

@@ -195,10 +195,7 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                 let Some(mapped) = crate::recent::recent_url(&uri, true) else {
                     return Ok(());
                 };
-                let wide: Vec<u16> = mapped
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
+                let wide: Vec<u16> = mapped.encode_utf16().chain(std::iter::once(0)).collect();
                 if let Err(error) = unsafe { args.SetCancel(true) } {
                     log::warn!("could not cancel a feed navigation: {error}");
                     return Ok(());

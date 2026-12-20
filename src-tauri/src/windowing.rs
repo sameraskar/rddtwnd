@@ -637,8 +637,7 @@ pub fn change_config(app: &AppHandle, change: impl FnOnce(&mut Config)) {
     if current.skin.recent_first != previous.skin.recent_first {
         tray::sync_recent_check(app, current.skin.recent_first);
     }
-    if current.portrait.active
-        && current.portrait.always_on_top != previous.portrait.always_on_top
+    if current.portrait.active && current.portrait.always_on_top != previous.portrait.always_on_top
     {
         if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
             let _ = window.set_always_on_top(current.portrait.always_on_top);

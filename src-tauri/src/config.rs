@@ -394,9 +394,7 @@ pub fn subreddit_key(name: &str) -> Option<String> {
 /// True for `#` plus six hex digits.
 pub fn is_accent(value: &str) -> bool {
     let bytes = value.as_bytes();
-    bytes.len() == 7
-        && bytes[0] == b'#'
-        && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl Filters {
@@ -417,7 +415,10 @@ impl Filters {
 /// A filter domain in the one spelling the skin compares against: lower case,
 /// no leading wildcard or dot.
 fn clean_domain(entry: &str) -> String {
-    entry.trim_start_matches('*').trim_start_matches('.').to_lowercase()
+    entry
+        .trim_start_matches('*')
+        .trim_start_matches('.')
+        .to_lowercase()
 }
 
 fn clean_subreddits(entries: &[String]) -> Vec<String> {
@@ -916,7 +917,10 @@ mod tests {
         assert_eq!(skin.comment_scale, DEFAULT_FONT_SCALE);
         assert_eq!(skin.view, ViewType::List);
         assert_eq!(skin.thumbnail_side, ThumbnailSide::Left);
-        assert_eq!(skin.card_buttons, vec![CardButton::Vote, CardButton::MarkRead]);
+        assert_eq!(
+            skin.card_buttons,
+            vec![CardButton::Vote, CardButton::MarkRead]
+        );
         assert_eq!(skin.filters.keywords, vec!["spoiler"]);
         assert_eq!(skin.filters.subreddits, vec!["rust"]);
         assert_eq!(skin.filters.domains, vec!["example.com"]);
@@ -935,7 +939,10 @@ mod tests {
         )
         .expect("write bad skin value");
         let config = load(&path);
-        assert!(!config.skin.enabled, "a valid field next to a bad one survives");
+        assert!(
+            !config.skin.enabled,
+            "a valid field next to a bad one survives"
+        );
         assert_eq!(config.skin.view, ViewType::LargeCardFixed);
         assert_eq!(config.skin.theme, Theme::Light);
     }
@@ -1041,7 +1048,9 @@ mod tests {
         assert_eq!(cleaned[0], "word0");
         let long = "x".repeat(MAX_ENTRY_CHARS + 30);
         assert_eq!(
-            clean_entries(&[long], MAX_FILTER_ENTRIES)[0].chars().count(),
+            clean_entries(&[long], MAX_FILTER_ENTRIES)[0]
+                .chars()
+                .count(),
             MAX_ENTRY_CHARS
         );
     }

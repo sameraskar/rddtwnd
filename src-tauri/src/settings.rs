@@ -180,22 +180,18 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
         let _ = existing.set_focus();
         return Ok(());
     }
-    WebviewWindowBuilder::new(
-        app,
-        SETTINGS_LABEL,
-        WebviewUrl::App("settings.html".into()),
-    )
-    .title("RddtWnd Settings")
-    .inner_size(760.0, 820.0)
-    .min_inner_size(480.0, 560.0)
-    .resizable(true)
-    .center()
-    .on_navigation(|url| {
-        url.scheme() == "tauri"
-            || url.scheme() == "about"
-            || url.host_str() == Some("tauri.localhost")
-    })
-    .build()?;
+    WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("settings.html".into()))
+        .title("RddtWnd Settings")
+        .inner_size(760.0, 820.0)
+        .min_inner_size(480.0, 560.0)
+        .resizable(true)
+        .center()
+        .on_navigation(|url| {
+            url.scheme() == "tauri"
+                || url.scheme() == "about"
+                || url.host_str() == Some("tauri.localhost")
+        })
+        .build()?;
     Ok(())
 }
 
@@ -254,7 +250,7 @@ pub fn save_support_log(window: WebviewWindow, app: AppHandle) -> Result<(), Str
 mod tests {
     use super::*;
     use crate::config::{CardButton, FeedSort, MediaOpen, Theme, ThumbnailSide, ViewType};
-    use crate::config::{MIN_FONT_SCALE, MAX_FONT_SCALE, MIN_THRESHOLD_MINUTES};
+    use crate::config::{MAX_FONT_SCALE, MIN_FONT_SCALE, MIN_THRESHOLD_MINUTES};
 
     #[test]
     fn only_the_settings_window_label_passes_the_guard() {
@@ -368,7 +364,11 @@ mod tests {
     fn filters_and_favourites_are_cleaned() {
         let mut config = Config::default();
         let mut skin = config.skin.clone();
-        skin.filters.keywords = vec![" spoiler ".to_string(), "SPOILER".to_string(), "".to_string()];
+        skin.filters.keywords = vec![
+            " spoiler ".to_string(),
+            "SPOILER".to_string(),
+            "".to_string(),
+        ];
         skin.favourite_subreddits = vec!["/r/Rust/".to_string(), "rust".to_string()];
         skin.card_buttons = vec![CardButton::Vote, CardButton::Vote, CardButton::Save];
         let patch = SettingsPatch {

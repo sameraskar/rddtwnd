@@ -150,19 +150,22 @@ pub fn drain_read_ids(app: &AppHandle) {
                 return;
             }
         };
-        let executed = ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
-            if !error_code.is_ok() {
-                return Ok(());
-            }
-            let Some(text) = crate::webview_hooks::read_wide_const(result) else {
-                return Ok(());
-            };
-            let ids = parse_read_ids(&text);
-            if !ids.is_empty() {
-                crate::windowing::change_config(&drain_app, |config| config.remember_read(&ids));
-            }
-            Ok(())
-        }));
+        let executed =
+            ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+                if !error_code.is_ok() {
+                    return Ok(());
+                }
+                let Some(text) = crate::webview_hooks::read_wide_const(result) else {
+                    return Ok(());
+                };
+                let ids = parse_read_ids(&text);
+                if !ids.is_empty() {
+                    crate::windowing::change_config(&drain_app, |config| {
+                        config.remember_read(&ids)
+                    });
+                }
+                Ok(())
+            }));
         if let Err(error) = unsafe { core.ExecuteScript(PCWSTR(script.as_ptr()), &executed) } {
             log::warn!("read sync script not run: {error}");
         }
@@ -221,7 +224,11 @@ mod tests {
     #[test]
     fn quotes_and_backslashes_in_settings_are_json_escaped() {
         let mut config = Config::default();
-        config.skin.filters.keywords.push("say \"hi\" \\</script>".to_string());
+        config
+            .skin
+            .filters
+            .keywords
+            .push("say \"hi\" \\</script>".to_string());
         let json = state_json(&config);
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("state is valid JSON");
         assert_eq!(

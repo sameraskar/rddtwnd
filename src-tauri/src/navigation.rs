@@ -158,7 +158,9 @@ mod tests {
             None
         );
         assert_eq!(
-            action_from_url(&parse("https://action.rddtwnd.invalid.example.com/portrait")),
+            action_from_url(&parse(
+                "https://action.rddtwnd.invalid.example.com/portrait"
+            )),
             None
         );
         assert_eq!(

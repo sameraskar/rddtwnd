@@ -16,8 +16,16 @@ const TRAY_ID: &str = "rddtwnd-tray";
 const VIEW_ITEMS: &[(&str, ViewType, &str)] = &[
     ("list", ViewType::List, "List"),
     ("small-card", ViewType::SmallCard, "Small card"),
-    ("large-card-fixed", ViewType::LargeCardFixed, "Large card (fixed height)"),
-    ("large-card-full", ViewType::LargeCardFull, "Large card (full height)"),
+    (
+        "large-card-fixed",
+        ViewType::LargeCardFixed,
+        "Large card (fixed height)",
+    ),
+    (
+        "large-card-full",
+        ViewType::LargeCardFull,
+        "Large card (full height)",
+    ),
     ("gallery", ViewType::Gallery, "Gallery"),
     ("cards2", ViewType::Cards2, "Two columns"),
 ];
