@@ -219,12 +219,7 @@ pub fn redact(text: &str) -> String {
     out
 }
 
-const DIAGNOSTIC_COUNTERS: &[&str] = &[
-    "posts",
-    "adElementsLeft",
-    "promotedPostsLeft",
-    "declined",
-];
+const DIAGNOSTIC_COUNTERS: &[&str] = &["posts", "adElementsLeft", "promotedPostsLeft", "declined"];
 const DIAGNOSTIC_FLAGS: &[&str] = &["hidePromoted"];
 const DIAGNOSTIC_MAPS: &[&str] = &["adTags", "adAttrs", "adSlots", "postTypes", "removed"];
 const MEDIA_COUNTERS: &[&str] = &[
@@ -298,7 +293,10 @@ fn redact_skin_diagnostics(text: &str) -> Option<String> {
             }
         }
     }
-    Some(format!("skin diagnostics {}", serde_json::Value::Object(out)))
+    Some(format!(
+        "skin diagnostics {}",
+        serde_json::Value::Object(out)
+    ))
 }
 
 fn safe_diagnostic_path(value: &str) -> Option<String> {
@@ -339,9 +337,9 @@ fn safe_named_count_key(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 48
         && !looks_like_secret(name)
-        && name.chars().all(|c| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_')
-        })
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
 }
 
 fn redact_word(word: &str) -> String {
@@ -502,7 +500,9 @@ mod tests {
         assert!(parsed.get("token").is_none());
         assert!(parsed.get("cookie").is_none());
         assert!(parsed.get("url").is_none());
-        assert!(parsed["adTags"].get("ghp_0123456789abcdefghijklmnop").is_none());
+        assert!(parsed["adTags"]
+            .get("ghp_0123456789abcdefghijklmnop")
+            .is_none());
         assert_eq!(parsed["adTags"]["shreddit-ad-post"], 1);
         assert!(parsed["media"].get("note").is_none());
         assert_eq!(parsed["media"]["videos"], 2);
