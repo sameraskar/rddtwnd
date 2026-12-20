@@ -124,7 +124,10 @@ pub fn subreddit_feed(input: &str) -> Option<String> {
     if !url.host_str().map(feed_host).unwrap_or(false) {
         return None;
     }
-    if url.query_pairs().any(|(key, _)| key.eq_ignore_ascii_case("sort")) {
+    if url
+        .query_pairs()
+        .any(|(key, _)| key.eq_ignore_ascii_case("sort"))
+    {
         return None;
     }
     let path = url.path_segments()?;
@@ -347,15 +350,30 @@ mod tests {
 
     #[test]
     fn subreddit_feed_names_only_plain_subreddit_feeds() {
-        assert_eq!(subreddit_feed("https://www.reddit.com/r/Rust/").as_deref(), Some("rust"));
-        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust").as_deref(), Some("rust"));
+        assert_eq!(
+            subreddit_feed("https://www.reddit.com/r/Rust/").as_deref(),
+            Some("rust")
+        );
+        assert_eq!(
+            subreddit_feed("https://www.reddit.com/r/rust").as_deref(),
+            Some("rust")
+        );
         assert_eq!(subreddit_feed("https://www.reddit.com/"), None);
         assert_eq!(subreddit_feed("https://www.reddit.com/new/"), None);
         assert_eq!(subreddit_feed("https://www.reddit.com/r/rust/new/"), None);
-        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust/comments/1/t/"), None);
-        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust/search/?q=a"), None);
+        assert_eq!(
+            subreddit_feed("https://www.reddit.com/r/rust/comments/1/t/"),
+            None
+        );
+        assert_eq!(
+            subreddit_feed("https://www.reddit.com/r/rust/search/?q=a"),
+            None
+        );
         assert_eq!(subreddit_feed("https://example.com/r/rust/"), None);
-        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust/?sort=hot"), None);
+        assert_eq!(
+            subreddit_feed("https://www.reddit.com/r/rust/?sort=hot"),
+            None
+        );
     }
 
     #[test]
@@ -363,7 +381,10 @@ mod tests {
         use crate::config::FeedSort;
         let bare = "https://www.reddit.com/r/rust/";
         let new = Some("https://www.reddit.com/r/rust/new/".to_string());
-        assert_eq!(recent_url_with_sort(bare, true, Some(FeedSort::Stock)), None);
+        assert_eq!(
+            recent_url_with_sort(bare, true, Some(FeedSort::Stock)),
+            None
+        );
         assert_eq!(recent_url_with_sort(bare, false, None), None);
         assert_eq!(recent_url_with_sort(bare, false, Some(FeedSort::New)), new);
         assert_eq!(recent_url_with_sort(bare, true, None), new);

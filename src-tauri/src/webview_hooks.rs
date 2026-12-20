@@ -186,7 +186,11 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                 }
                 let config = recent_app.state::<AppCore>().config_snapshot();
                 let sort = crate::recent::subreddit_feed(&uri).and_then(|name| {
-                    config.skin.subreddit_prefs.get(&name).and_then(|memory| memory.sort)
+                    config
+                        .skin
+                        .subreddit_prefs
+                        .get(&name)
+                        .and_then(|memory| memory.sort)
                 });
                 let candidate =
                     crate::recent::recent_url_with_sort(&uri, config.skin.recent_first, sort);
