@@ -376,9 +376,7 @@ mod tests {
         assert!(SKIN_SCRIPT.contains("function diagnosticsSnapshot()"));
         assert!(SKIN_SCRIPT.contains("promotedPostsLeft"));
         assert!(SKIN_SCRIPT.contains("proto.attachShadow = function"));
-        assert!(SKIN_SCRIPT.contains(
-            "addEventListener(\"play\", onPlayCapture, true)"
-        ));
+        assert!(SKIN_SCRIPT.contains("addEventListener(\"play\", onPlayCapture, true)"));
         assert!(SKIN_SCRIPT.contains("function isAdTagName("));
         assert!(TAKE_DIAGNOSTICS_SCRIPT.contains("takeDiagnostics"));
     }

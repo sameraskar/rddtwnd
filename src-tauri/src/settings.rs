@@ -340,9 +340,7 @@ mod tests {
     fn a_failed_command_shows_its_name_and_the_real_error() {
         let js = squashed(include_str!("../../ui/settings.js"));
         assert!(js.contains("function describeError(error)"));
-        assert!(js.contains(
-            "throw new Error(command + \": \" + describeError(error));"
-        ));
+        assert!(js.contains("throw new Error(command + \": \" + describeError(error));"));
     }
     #[test]
     fn the_settings_capability_is_exactly_what_was_reviewed() {
