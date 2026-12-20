@@ -272,7 +272,11 @@ mod tests {
             .collect();
         assert_eq!(
             granted,
-            ["allow-get-settings", "allow-update-settings", "allow-save-support-log"]
+            [
+                "allow-get-settings",
+                "allow-update-settings",
+                "allow-save-support-log"
+            ]
         );
         assert!(
             capability.get("remote").is_none(),

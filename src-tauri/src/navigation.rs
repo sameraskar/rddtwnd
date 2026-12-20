@@ -153,7 +153,9 @@ mod tests {
         assert!(is_allowed(&parse("https://accounts.reddit.com/login")));
         assert!(is_allowed(&parse("https://www.reddit.com/account/login")));
         assert!(is_allowed(&parse("https://old.reddit.com/login")));
-        assert!(is_allowed(&parse("https://www.redditstatic.com/shreddit/app.js")));
+        assert!(is_allowed(&parse(
+            "https://www.redditstatic.com/shreddit/app.js"
+        )));
     }
 
     #[test]
