@@ -193,6 +193,11 @@ main {
   gap: var(--space-4);
 }
 
+/* An author display rule beats the browser's [hidden] rule, so the banner was always visible. */
+[hidden] {
+  display: none !important;
+}
+
 .banner {
   display: flex;
   align-items: center;

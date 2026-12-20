@@ -32,7 +32,19 @@
     if (!internals || typeof internals.invoke !== "function") {
       return Promise.reject(new Error("The app bridge is not available in this page."));
     }
-    return internals.invoke(command, args || {});
+    return internals.invoke(command, args || {}).catch((error) => {
+      throw new Error(command + ": " + describeError(error));
+    });
+  }
+
+  function describeError(error) {
+    if (typeof error === "string") return error;
+    if (error && typeof error.message === "string") return error.message;
+    try {
+      return JSON.stringify(error);
+    } catch (_) {
+      return String(error);
+    }
   }
 
   function setStatus(text, kind) {

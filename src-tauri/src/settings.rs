@@ -6,7 +6,7 @@
 //! Changes go through the same config save and skin push as the tray menu.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::config::{self, Config, SkinSettings};
@@ -57,11 +57,35 @@ fn is_settings_label(label: &str) -> bool {
     label == SETTINGS_LABEL
 }
 
-fn guard(window: &WebviewWindow) -> Result<(), String> {
+fn guard(window: &WebviewWindow, command: &str) -> Result<(), String> {
+    log::info!(
+        "settings command {command} called from window {}",
+        window.label()
+    );
     if is_settings_label(window.label()) {
         Ok(())
     } else {
         Err("settings commands are only available to the settings window".to_string())
+    }
+}
+
+/// Logs how a settings command ended, so a banner on the settings page always
+/// has a matching line in the log.
+fn finish<T>(command: &str, result: Result<T, String>) -> Result<T, String> {
+    match &result {
+        Ok(_) => log::info!("settings command {command} succeeded"),
+        Err(reason) => log::warn!("settings command {command} failed: {reason}"),
+    }
+    result
+}
+
+/// The settings window has its own events. They are logged and nothing else:
+/// closing it must not touch the tray, the main window or the phase machine.
+pub fn on_window_event(event: &WindowEvent) {
+    match event {
+        WindowEvent::CloseRequested { .. } => log::info!("settings window close requested"),
+        WindowEvent::Destroyed => log::info!("settings window destroyed"),
+        _ => {}
     }
 }
 
@@ -159,12 +183,15 @@ fn sync_tray_checks(app: &AppHandle) {
 /// Opens the settings window, or brings the existing one to the front.
 pub fn open(app: &AppHandle) -> tauri::Result<()> {
     if let Some(existing) = app.get_webview_window(SETTINGS_LABEL) {
+        log::info!("settings window already open, bringing it to the front");
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
         return Ok(());
     }
-    WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("settings.html".into()))
+    log::info!("settings window opening");
+    let url = WebviewUrl::App("settings.html".into());
+    let window = WebviewWindowBuilder::new(app, SETTINGS_LABEL, url)
         .title("RddtWnd Settings")
         .inner_size(760.0, 820.0)
         .min_inner_size(480.0, 560.0)
@@ -175,14 +202,20 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
                 || url.scheme() == "about"
                 || url.host_str() == Some("tauri.localhost")
         })
+        // The page needs no file drops, so no drop target is registered on its
+        // window. Suspected, not proven, to matter for the explorer.exe crash.
+        .disable_drag_drop_handler()
         .build()?;
+    log::info!("settings window created, label {}", window.label());
     Ok(())
 }
 
 #[tauri::command]
 pub fn get_settings(window: WebviewWindow, app: AppHandle) -> Result<SettingsView, String> {
-    guard(&window)?;
-    Ok(view(&app))
+    finish(
+        "get_settings",
+        guard(&window, "get_settings").map(|()| view(&app)),
+    )
 }
 
 #[tauri::command]
@@ -191,9 +224,15 @@ pub fn update_settings(
     app: AppHandle,
     patch: SettingsPatch,
 ) -> Result<SettingsView, String> {
-    guard(&window)?;
+    finish(
+        "update_settings",
+        guard(&window, "update_settings").and_then(|()| update(&app, &patch)),
+    )
+}
+
+fn update(app: &AppHandle, patch: &SettingsPatch) -> Result<SettingsView, String> {
     let mut probe = app.state::<AppCore>().config_snapshot();
-    apply_patch(&mut probe, &patch)?;
+    apply_patch(&mut probe, patch)?;
     if let Some(wanted) = patch.start_with_windows {
         let current = app.state::<AppCore>().config_snapshot().start_with_windows;
         if wanted != current {
@@ -207,8 +246,8 @@ pub fn update_settings(
     }
     let before_zoom = app.state::<AppCore>().config_snapshot().zoom_factor;
     let mut failure: Option<String> = None;
-    windowing::change_config(&app, |config| {
-        if let Err(reason) = apply_patch(config, &patch) {
+    windowing::change_config(app, |config| {
+        if let Err(reason) = apply_patch(config, patch) {
             failure = Some(reason);
         }
     });
@@ -217,17 +256,18 @@ pub fn update_settings(
     }
     let after = app.state::<AppCore>().config_snapshot();
     if (after.zoom_factor - before_zoom).abs() > f64::EPSILON {
-        zoom::apply(&app, after.zoom_factor, "settings window");
+        zoom::apply(app, after.zoom_factor, "settings window");
     }
-    sync_tray_checks(&app);
-    Ok(view(&app))
+    sync_tray_checks(app);
+    Ok(view(app))
 }
 
 #[tauri::command]
 pub fn save_support_log(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    guard(&window)?;
-    report::save_support_log(&app);
-    Ok(())
+    finish(
+        "save_support_log",
+        guard(&window, "save_support_log").map(|()| report::save_support_log(&app)),
+    )
 }
 
 #[cfg(test)]
@@ -284,6 +324,26 @@ mod tests {
         );
     }
 
+    fn squashed(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_error_banner_can_be_hidden() {
+        // `.banner { display: flex }` beat the browser's [hidden] rule, so the
+        // banner showed "Could not reach the app." on every load.
+        let css = squashed(include_str!("../../ui/settings.css"));
+        assert!(css.contains("[hidden] { display: none !important; }"));
+    }
+
+    #[test]
+    fn a_failed_command_shows_its_name_and_the_real_error() {
+        let js = squashed(include_str!("../../ui/settings.js"));
+        assert!(js.contains("function describeError(error)"));
+        assert!(js.contains(
+            "throw new Error(command + \": \" + describeError(error));"
+        ));
+    }
     #[test]
     fn the_settings_capability_is_exactly_what_was_reviewed() {
         let capability = json(include_str!("../capabilities/settings.json"));

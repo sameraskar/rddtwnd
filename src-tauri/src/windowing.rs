@@ -705,9 +705,33 @@ pub fn save_window_state(app: &AppHandle) {
     });
 }
 
+/// Which window an event belongs to. Only the main window drives the phase
+/// machine and the tray; the settings window is logged and left alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRole {
+    Main,
+    Settings,
+    Other,
+}
+
+pub fn window_role(label: &str) -> WindowRole {
+    if label == WINDOW_LABEL {
+        WindowRole::Main
+    } else if label == crate::settings::SETTINGS_LABEL {
+        WindowRole::Settings
+    } else {
+        WindowRole::Other
+    }
+}
+
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    if window.label() != WINDOW_LABEL {
-        return;
+    match window_role(window.label()) {
+        WindowRole::Main => {}
+        WindowRole::Settings => {
+            crate::settings::on_window_event(event);
+            return;
+        }
+        WindowRole::Other => return,
     }
     let app = window.app_handle();
     match event {
@@ -795,6 +819,28 @@ fn start_threshold_watch(app: AppHandle) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_settings_window_never_counts_as_the_main_window() {
+        assert_eq!(window_role(WINDOW_LABEL), WindowRole::Main);
+        assert_eq!(window_role("settings"), WindowRole::Settings);
+        assert_eq!(window_role("anything else"), WindowRole::Other);
+        assert_ne!(window_role("settings"), WindowRole::Main);
+    }
+
+    #[test]
+    fn only_the_main_window_reaches_the_phase_machine() {
+        // on_window_event returns for Settings and Other before it reads
+        // AppCore, so a settings close cannot move the phase or hide the tray.
+        let source = include_str!("windowing.rs");
+        let start = source.find("pub fn on_window_event").unwrap();
+        let body = &source[start..];
+        let guard = body.find("WindowRole::Settings =>").unwrap();
+        let phase = body.find("core.phase").unwrap();
+        assert!(
+            guard < phase,
+            "the settings arm must come before any phase use"
+        );
+    }
     #[test]
     fn saved_positions_stay_inside_a_screen() {
         let screens = [(0, 0, 1680, 1050)];
