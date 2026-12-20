@@ -382,6 +382,18 @@ mod tests {
     }
 
     #[test]
+    fn the_skin_quick_controls_dock_below_the_reddit_header() {
+        assert!(SKIN_SCRIPT.contains(".rddtwnd-dock {"));
+        assert!(SKIN_SCRIPT.contains("bottom: 18px;"));
+        assert!(SKIN_SCRIPT.contains("function ensureDock()"));
+        assert!(SKIN_SCRIPT.contains("removeById(\"rddtwnd-dock\");"));
+        assert!(SKIN_SCRIPT.contains("dock.appendChild(button);"));
+        assert!(!SKIN_SCRIPT.contains(".rddtwnd-switcher-trigger {"));
+        assert!(!SKIN_SCRIPT.contains(".rddtwnd-portrait-button {"));
+        assert!(!SKIN_SCRIPT.contains("top: 12px;\n  right: 14px;"));
+    }
+
+    #[test]
     fn the_skin_has_a_single_url_rewrite_path_and_no_redirect_hooks() {
         // Recent first is rewritten in the shell only. A second rewrite here
         // fought Reddit's own redirect and ended in HTTP 429.

@@ -1039,6 +1039,7 @@
     state.needsSortRefresh = null;
     state.internalNav = false;
     removeById("rddtwnd-style");
+    removeById("rddtwnd-dock");
     removeById("rddtwnd-switcher-trigger");
     removeById("rddtwnd-thread-nav");
     removeById("rddtwnd-portrait-bar");
@@ -1682,13 +1683,29 @@ shreddit-post:has(+ .rddtwnd-actions),
   font-size: 14px;
   cursor: pointer;
 }
-/* Desktop quick switcher trigger, top area. */
-.rddtwnd-switcher-trigger {
+/* Desktop quick controls docked at the bottom edge, clear of Reddit's
+   header controls: search, create, chat, inbox and profile. */
+.rddtwnd-dock {
   position: fixed;
-  top: 12px;
   right: 14px;
+  bottom: 18px;
   z-index: 2147483644;
-  min-height: 40px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+:root[data-rddtwnd-left-handed="on"] .rddtwnd-dock {
+  right: auto;
+  left: 14px;
+}
+:root[data-rddtwnd-portrait="on"] .rddtwnd-dock {
+  display: none;
+}
+.rddtwnd-dock button {
+  position: static;
+  min-height: 44px;
   padding: 6px 14px;
   border-radius: 999px;
   border: 1px solid var(--rddtwnd-border);
@@ -1698,19 +1715,12 @@ shreddit-post:has(+ .rddtwnd-actions),
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
 }
-.rddtwnd-switcher-trigger:hover {
+.rddtwnd-dock button:hover {
   border-color: var(--rddtwnd-accent);
 }
-.rddtwnd-switcher-trigger:focus-visible {
+.rddtwnd-dock button:focus-visible {
   outline: 2px solid var(--rddtwnd-accent);
   outline-offset: 2px;
-}
-:root[data-rddtwnd-left-handed="on"] .rddtwnd-switcher-trigger {
-  right: auto;
-  left: 14px;
-}
-:root[data-rddtwnd-portrait="on"] .rddtwnd-switcher-trigger {
-  display: none;
 }
 /* Collapsed threads and the next and previous thread controls. */
 :root[data-rddtwnd="on"] shreddit-comment[data-rddtwnd-collapsed="on"] > shreddit-comment,
@@ -1816,35 +1826,6 @@ shreddit-post:has(+ .rddtwnd-actions),
 }
 .rddtwnd-portrait-bar select:focus-visible {
   outline: 2px solid var(--rddtwnd-accent);
-}
-.rddtwnd-portrait-button {
-  position: fixed;
-  right: 14px;
-  bottom: 18px;
-  z-index: 2147483644;
-  min-height: 44px;
-  padding: 6px 16px;
-  border-radius: 999px;
-  border: 1px solid var(--rddtwnd-border);
-  background: var(--rddtwnd-surface);
-  color: var(--rddtwnd-text);
-  font: 600 13px/1.2 "Segoe UI", system-ui, sans-serif;
-  cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-}
-.rddtwnd-portrait-button:hover {
-  border-color: var(--rddtwnd-accent);
-}
-.rddtwnd-portrait-button:focus-visible {
-  outline: 2px solid var(--rddtwnd-accent);
-  outline-offset: 2px;
-}
-:root[data-rddtwnd-left-handed="on"] .rddtwnd-portrait-button {
-  right: auto;
-  left: 14px;
-}
-:root[data-rddtwnd-portrait="on"] .rddtwnd-portrait-button {
-  display: none;
 }
 @media (prefers-reduced-motion: reduce) {
   :root[data-rddtwnd="on"] * {
@@ -2662,15 +2643,32 @@ shreddit-post:has(+ .rddtwnd-actions),
     document.body.appendChild(overlay);
   }
 
-  // Top area subreddit switcher, desktop layout only (CSS hides it in
-  // portrait, where the bottom bar owns the switcher).
+  // Shared bottom dock for the desktop quick controls. It stays clear of
+  // Reddit's header controls and is not created in portrait mode, where the
+  // bottom bar owns the switcher and the portrait toggle.
+  function ensureDock() {
+    let dock = byId("rddtwnd-dock");
+    if (!dock && document.body) {
+      dock = document.createElement("div");
+      dock.id = "rddtwnd-dock";
+      dock.className = "rddtwnd-dock";
+      dock.setAttribute("data-rddtwnd", "ui");
+      document.body.appendChild(dock);
+    }
+    return dock;
+  }
+
+  // Subreddit switcher trigger, desktop layout only (the portrait bottom bar
+  // owns the switcher in portrait mode).
   function ensureSwitcherTrigger(settings) {
     const existing = byId("rddtwnd-switcher-trigger");
     if (settings.portrait) {
       if (existing) existing.remove();
       return;
     }
-    if (existing || !document.body) return;
+    if (existing) return;
+    const dock = ensureDock();
+    if (!dock) return;
     const button = document.createElement("button");
     button.type = "button";
     button.id = "rddtwnd-switcher-trigger";
@@ -2679,7 +2677,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     button.textContent = "Subreddits";
     button.setAttribute("aria-label", "Open the subreddit quick switcher");
     button.addEventListener("click", () => openSwitcher(state.settings || settings));
-    document.body.appendChild(button);
+    dock.appendChild(button);
   }
 
   function onCommentsPath() {
@@ -2847,7 +2845,9 @@ shreddit-post:has(+ .rddtwnd-actions),
       if (existing) existing.remove();
       return;
     }
-    if (existing || !document.body) return;
+    if (existing) return;
+    const dock = ensureDock();
+    if (!dock) return;
     const button = document.createElement("button");
     button.type = "button";
     button.id = "rddtwnd-portrait-button";
@@ -2857,7 +2857,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     button.title = "Switch to portrait mode (Ctrl+Alt+P)";
     button.setAttribute("aria-label", "Switch to portrait mode");
     button.addEventListener("click", () => sendPageAction("portrait"));
-    document.body.appendChild(button);
+    dock.appendChild(button);
   }
 
   // The single entry point the shell calls with fresh settings. Startup state
@@ -2897,6 +2897,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     // time there is no body yet, so the DOM work waits for it.
     clearChrome();
     removeById("rddtwnd-portrait-bar");
+    removeById("rddtwnd-dock");
     removeById("rddtwnd-switcher-trigger");
     removeById("rddtwnd-portrait-button");
     state.processed = new WeakSet();

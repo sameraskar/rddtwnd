@@ -29,5 +29,9 @@ All notable changes to RddtWnd are listed here.
   remembered view and sort on load and on SPA navigation, writes changes back
   through a drained pull channel, and `r` toggles the sort of the subreddit
   feed in view. Recent first rewriting respects a remembered Stock or New sort.
+- Docked the desktop Subreddits and Portrait buttons in a shared bottom
+  container (bottom left in left handed mode) so they never cover Reddit's
+  header controls: search, create, chat, inbox and profile. Portrait mode
+  keeps both controls in its bottom bar.
 - Applied rustfmt output to the Rust sources after the first format check
   failure.
