@@ -45,7 +45,7 @@ struct PageState<'a> {
 pub fn state_json(config: &Config) -> String {
     let state = PageState {
         settings: &config.skin,
-        portrait: false,
+        portrait: config.portrait.active,
         read_ids: &config.read_post_ids,
     };
     serde_json::to_string(&state).unwrap_or_else(|_| "null".to_string())
@@ -206,6 +206,16 @@ mod tests {
         assert_eq!(parsed["read_ids"][0], "t3_abc");
         assert_eq!(parsed["read_ids"][1], "t3_def");
         assert_eq!(parsed["portrait"], serde_json::Value::Bool(false));
+    }
+
+    #[test]
+    fn the_portrait_flag_travels_with_the_page_state() {
+        let mut config = Config::default();
+        config.portrait.active = true;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&state_json(&config)).expect("state is valid JSON");
+        assert_eq!(parsed["portrait"], serde_json::Value::Bool(true));
+        assert!(init_script(&config).contains("\"portrait\":true"));
     }
 
     #[test]

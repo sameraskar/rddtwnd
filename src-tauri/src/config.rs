@@ -18,6 +18,13 @@ pub const MIN_WINDOW_HEIGHT: u32 = 600;
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1400;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 900;
 
+/// Portrait mode: a narrow phone shaped window docked to the right edge of
+/// the work area. These are logical pixels, the same units as `WindowState`.
+pub const PORTRAIT_WIDTH: u32 = 460;
+pub const PORTRAIT_HEIGHT: u32 = 920;
+pub const MIN_PORTRAIT_WIDTH: u32 = 360;
+pub const MIN_PORTRAIT_HEIGHT: u32 = 480;
+
 /// Skin font scales. One value multiplies the title size, the other the
 /// comment size. The range keeps both readable without breaking the layout.
 pub const MIN_FONT_SCALE: f64 = 0.8;
@@ -74,6 +81,25 @@ pub struct Config {
     pub skin: SkinSettings,
     /// Post ids already read, newest last. Capped at `MAX_READ_POSTS`.
     pub read_post_ids: Vec<String>,
+    /// Portrait mode state. The desktop geometry stays in `window` while
+    /// portrait is active, so leaving portrait restores it exactly.
+    pub portrait: PortraitSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PortraitSettings {
+    pub active: bool,
+    pub always_on_top: bool,
+}
+
+impl Default for PortraitSettings {
+    fn default() -> Self {
+        Self {
+            active: false,
+            always_on_top: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,6 +142,7 @@ impl Default for Config {
             dismissed_at: None,
             skin: SkinSettings::default(),
             read_post_ids: Vec::new(),
+            portrait: PortraitSettings::default(),
         }
     }
 }
@@ -1013,5 +1040,45 @@ mod tests {
             clean_entries(&[long], MAX_FILTER_ENTRIES)[0].chars().count(),
             MAX_ENTRY_CHARS
         );
+    }
+
+    #[test]
+    fn portrait_defaults_off_and_survives_a_save_and_load() {
+        let config = Config::default();
+        assert!(!config.portrait.active);
+        assert!(!config.portrait.always_on_top);
+        let path = temp_config_path("portrait");
+        let mut window = Config::default().window;
+        window.width = 1500;
+        window.height = 950;
+        window.x = Some(120);
+        window.y = Some(80);
+        let portrait = PortraitSettings {
+            active: true,
+            always_on_top: true,
+        };
+        let saved = Config {
+            window,
+            portrait,
+            ..Config::default()
+        };
+        save(&path, &saved).expect("save portrait config");
+        let loaded = load(&path);
+        assert!(loaded.portrait.active);
+        assert!(loaded.portrait.always_on_top);
+        assert_eq!(loaded.window.width, 1500);
+        assert_eq!(loaded.window.x, Some(120));
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn an_older_config_without_a_portrait_block_still_loads() {
+        let path = temp_config_path("portrait-missing");
+        fs::write(&path, r#"{"hidden_threshold_minutes": 12}"#).expect("write old config");
+        let loaded = load(&path);
+        assert_eq!(loaded.hidden_threshold_minutes, 12);
+        assert!(!loaded.portrait.active);
+        assert!(!loaded.portrait.always_on_top);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
     }
 }

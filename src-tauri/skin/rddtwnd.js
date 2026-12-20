@@ -187,8 +187,22 @@
     state.observers = [];
   }
 
+  function byId(id) {
+    if (typeof document.getElementById !== "function") return null;
+    return document.getElementById(id);
+  }
+
+  function queryAll(selector) {
+    if (typeof document.querySelectorAll !== "function") return [];
+    try {
+      return Array.from(document.querySelectorAll(selector));
+    } catch (_) {
+      return [];
+    }
+  }
+
   function removeById(id) {
-    const node = document.getElementById(id);
+    const node = byId(id);
     if (node) node.remove();
   }
 
@@ -384,7 +398,7 @@
       } catch (_) {}
     }
     state.hiddenStatic = [];
-    for (const node of document.querySelectorAll("[data-rddtwnd-removed]")) {
+    for (const node of queryAll("[data-rddtwnd-removed]")) {
       node.removeAttribute("data-rddtwnd-removed");
     }
   }
@@ -392,11 +406,11 @@
   function resetRemovalMarks() {
     restoreRemovedNodes();
     restoreStaticNodes();
-    for (const node of document.querySelectorAll("[data-rddtwnd-award]")) {
+    for (const node of queryAll("[data-rddtwnd-award]")) {
       node.removeAttribute("data-rddtwnd-award");
       node.removeAttribute("aria-disabled");
     }
-    for (const node of document.querySelectorAll("[data-rddtwnd-noise]")) {
+    for (const node of queryAll("[data-rddtwnd-noise]")) {
       node.removeAttribute("data-rddtwnd-noise");
     }
   }
@@ -797,7 +811,7 @@
       const bar = comment.querySelector("shreddit-depth-bar");
       if (bar) bar.removeAttribute("data-rddtwnd-bar");
     }
-    for (const node of document.querySelectorAll(".rddtwnd-focused")) {
+    for (const node of queryAll(".rddtwnd-focused")) {
       node.classList.remove("rddtwnd-focused");
     }
     state.processed = new WeakSet();
@@ -936,6 +950,53 @@ ${variables}
   --rddtwnd-gap: 10px;
   --rddtwnd-radius: 10px;
   --rddtwnd-column: 100%;
+}
+/* Portrait layout: no left navigation, no right rail, compact top bar, full
+   width cards, the action bar on every card and readable text. */
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] nav:not(.rddtwnd-portrait-bar),
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] aside,
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] [role="complementary"],
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] [data-testid="left-nav"],
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] [data-testid*="left-nav"],
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] [data-testid*="right-rail"],
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] [data-testid*="sidebar"],
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] #left-sidebar {
+  display: none !important;
+}
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] header {
+  min-height: 0 !important;
+  max-height: 48px !important;
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+  overflow: hidden !important;
+}
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] body {
+  padding-bottom: 72px !important;
+  font-size: 15px;
+}
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] shreddit-post,
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] [data-rddtwnd-card] {
+  width: 100% !important;
+  max-width: 100% !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] .rddtwnd-card-header,
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] .rddtwnd-actions {
+  max-width: 100% !important;
+  width: 100%;
+}
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] .rddtwnd-actions {
+  display: flex !important;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+}
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] shreddit-post h1,
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] shreddit-post h2,
+:root[data-rddtwnd="on"][data-rddtwnd-portrait="on"] shreddit-post h3 {
+  font-size: 1.05rem !important;
+  line-height: 1.35 !important;
 }
 /* Card chrome, both families: header, Reddit's post host, action row. The
    header and the action row are the skin's own sibling nodes, so they render
@@ -1414,7 +1475,7 @@ shreddit-post:has(+ .rddtwnd-actions),
   // Skin styling must win over Reddit's stylesheet order, so the skin style
   // tag is appended last and rewritten on every apply.
   function writeStyle(settings) {
-    let style = document.getElementById("rddtwnd-style");
+    let style = byId("rddtwnd-style");
     if (!style) {
       style = document.createElement("style");
       style.id = "rddtwnd-style";
@@ -1554,7 +1615,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     const subreddit = (fields.subreddit || "").replace(/^r\//i, "");
     if (subreddit) {
       const link = document.createElement("a");
-      link.href = "/r/" + subreddit + "/";
+      link.href = "https://www.reddit.com/r/" + encodeURIComponent(subreddit) + "/";
       link.textContent = "r/" + subreddit;
       link.addEventListener("click", (event) => {
         event.preventDefault();
@@ -1860,7 +1921,7 @@ shreddit-post:has(+ .rddtwnd-actions),
   }
 
   function closeSwitcher() {
-    const existing = document.getElementById("rddtwnd-switcher");
+    const existing = byId("rddtwnd-switcher");
     if (existing) existing.remove();
     state.switcher = null;
   }
@@ -1890,7 +1951,8 @@ shreddit-post:has(+ .rddtwnd-actions),
 
     const go = (name) => {
       closeSwitcher();
-      window.location.href = "/r/" + name + "/" + currentSortPath();
+      window.location.href =
+        "https://www.reddit.com/r/" + encodeURIComponent(name) + "/" + currentSortPath();
     };
     const render = (query) => {
       const q = query.toLowerCase();
@@ -1962,7 +2024,7 @@ shreddit-post:has(+ .rddtwnd-actions),
   }
 
   function closeMedia() {
-    const existing = document.getElementById("rddtwnd-media");
+    const existing = byId("rddtwnd-media");
     if (existing) existing.remove();
     pauseActivePlayer();
   }
@@ -2014,7 +2076,7 @@ shreddit-post:has(+ .rddtwnd-actions),
   // Top area subreddit switcher, desktop layout only (CSS hides it in
   // portrait, where the bottom bar owns the switcher).
   function ensureSwitcherTrigger(settings) {
-    const existing = document.getElementById("rddtwnd-switcher-trigger");
+    const existing = byId("rddtwnd-switcher-trigger");
     if (settings.portrait) {
       if (existing) existing.remove();
       return;
@@ -2057,7 +2119,7 @@ shreddit-post:has(+ .rddtwnd-actions),
   }
 
   function ensureThreadNav() {
-    const existing = document.getElementById("rddtwnd-thread-nav");
+    const existing = byId("rddtwnd-thread-nav");
     if (!onCommentsPath()) {
       if (existing) existing.remove();
       return;
@@ -2122,7 +2184,7 @@ shreddit-post:has(+ .rddtwnd-actions),
   }
 
   function ensurePortraitBar(settings) {
-    const existing = document.getElementById("rddtwnd-portrait-bar");
+    const existing = byId("rddtwnd-portrait-bar");
     if (!settings.portrait) {
       if (existing) existing.remove();
       return;

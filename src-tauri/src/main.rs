@@ -9,6 +9,7 @@ mod logging;
 mod navigation;
 mod notify;
 mod permissions;
+mod portrait;
 mod report;
 mod screenshot;
 mod skin;

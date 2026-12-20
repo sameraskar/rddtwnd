@@ -6,6 +6,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 use crate::config::{self, Config};
+use crate::portrait::{self, Rect};
 use crate::state::{Action, AppCore, Event, Paths, Phase, AUTOSTART_ARG, START_URL, WINDOW_LABEL};
 use crate::{
     hotkeys, logging, navigation, notify, permissions, screenshot, tray, webview_hooks, zoom,
@@ -139,13 +140,30 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<()> {
     // first load is swapped for the offline page by the navigation handler.
     let url = WebviewUrl::External(START_URL.parse().expect("the start url is valid"));
 
-    let mut builder = WebviewWindowBuilder::new(app, WINDOW_LABEL, url)
-        .title("RddtWnd")
-        .inner_size(config.window.width as f64, config.window.height as f64)
-        .min_inner_size(
+    let portrait_rect = if config.portrait.active {
+        Some(portrait::portrait_rect(primary_work_area(app)))
+    } else {
+        None
+    };
+    let (initial_width, initial_height, min_width, min_height) = match portrait_rect {
+        Some(rect) => (
+            rect.width as f64,
+            rect.height as f64,
+            config::MIN_PORTRAIT_WIDTH as f64,
+            config::MIN_PORTRAIT_HEIGHT as f64,
+        ),
+        None => (
+            config.window.width as f64,
+            config.window.height as f64,
             config::MIN_WINDOW_WIDTH as f64,
             config::MIN_WINDOW_HEIGHT as f64,
-        )
+        ),
+    };
+
+    let mut builder = WebviewWindowBuilder::new(app, WINDOW_LABEL, url)
+        .title("RddtWnd")
+        .inner_size(initial_width, initial_height)
+        .min_inner_size(min_width, min_height)
         .visible(false)
         .data_directory(data_directory)
         // Tauri's own drag and drop handler has to be off for HTML5 file drops.
@@ -169,15 +187,22 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<()> {
             builder.additional_browser_args(&format!("--disable-gpu {WRYS_DEFAULT_BROWSER_ARGS}"));
     }
 
-    if let (Some(x), Some(y)) = (config.window.x, config.window.y) {
-        if position_is_on_screen(x, y, app) {
-            builder = builder.position(x as f64, y as f64);
-        } else {
-            log::info!("the saved window position is off screen, centering instead");
+    if let Some(rect) = portrait_rect {
+        builder = builder.position(rect.x as f64, rect.y as f64);
+        if config.portrait.always_on_top {
+            builder = builder.always_on_top(true);
         }
-    }
-    if config.window.maximized {
-        builder = builder.maximized(true);
+    } else {
+        if let (Some(x), Some(y)) = (config.window.x, config.window.y) {
+            if position_is_on_screen(x, y, app) {
+                builder = builder.position(x as f64, y as f64);
+            } else {
+                log::info!("the saved window position is off screen, centering instead");
+            }
+        }
+        if config.window.maximized {
+            builder = builder.maximized(true);
+        }
     }
 
     let window = builder.build()?;
@@ -195,6 +220,158 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<()> {
         created_at.elapsed().as_millis()
     );
     Ok(())
+}
+
+/// Converts a monitor work area from physical to logical pixels. The pure
+/// layout code in `portrait.rs` works in logical pixels, like `WindowState`.
+fn logical_work_area(monitor: Option<tauri::window::Monitor>) -> Rect {
+    let Some(monitor) = monitor else {
+        return Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+    };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let position = area.position;
+    let size = area.size;
+    Rect {
+        x: (f64::from(position.x) / scale).round() as i32,
+        y: (f64::from(position.y) / scale).round() as i32,
+        width: (f64::from(size.width) / scale).round().max(1.0) as u32,
+        height: (f64::from(size.height) / scale).round().max(1.0) as u32,
+    }
+}
+
+fn primary_work_area(app: &AppHandle) -> Rect {
+    logical_work_area(app.primary_monitor().ok().flatten())
+}
+
+pub fn toggle_portrait(app: &AppHandle) {
+    let active = app.state::<AppCore>().config_snapshot().portrait.active;
+    set_portrait(app, !active);
+}
+
+/// Enters or leaves portrait mode on the live window. The same URL and scroll
+/// position stay loaded: the shell only resizes the window, moves it to the
+/// right edge of the work area (or back) and pushes the portrait flag to the
+/// skin. Desktop geometry is kept in `config.window` while portrait is active.
+pub fn set_portrait(app: &AppHandle, enable: bool) {
+    let current = app.state::<AppCore>().config_snapshot();
+    if current.portrait.active == enable {
+        return;
+    }
+    let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
+        change_config(app, |config| config.portrait.active = enable);
+        tray::sync_portrait_check(app, enable);
+        return;
+    };
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let work = logical_work_area(monitor);
+
+    if enable {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let maximized = window.is_maximized().ok();
+        let size = window.inner_size().ok().map(|size| {
+            let size = size.to_logical::<f64>(scale);
+            (
+                size.width.round().max(config::MIN_WINDOW_WIDTH as f64) as u32,
+                size.height.round().max(config::MIN_WINDOW_HEIGHT as f64) as u32,
+            )
+        });
+        let position = window.outer_position().ok().map(|position| {
+            let position = position.to_logical::<f64>(scale);
+            (position.x.round() as i32, position.y.round() as i32)
+        });
+        change_config(app, |config| {
+            if let Some(maximized) = maximized {
+                config.window.maximized = maximized;
+            }
+            if !config.window.maximized {
+                if let Some((width, height)) = size {
+                    config.window.width = width;
+                    config.window.height = height;
+                }
+                if let Some((x, y)) = position {
+                    config.window.x = Some(x);
+                    config.window.y = Some(y);
+                }
+            }
+            config.portrait.active = true;
+        });
+        let rect = portrait::portrait_rect(work);
+        let _ = window.unmaximize();
+        let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(
+            f64::from(config::MIN_PORTRAIT_WIDTH),
+            f64::from(config::MIN_PORTRAIT_HEIGHT),
+        ))));
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            f64::from(rect.width),
+            f64::from(rect.height),
+        )));
+        let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+            f64::from(rect.x),
+            f64::from(rect.y),
+        )));
+        let _ = window.set_always_on_top(current.portrait.always_on_top);
+        log::info!(
+            "portrait mode on at {},{} {}x{}",
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height
+        );
+    } else {
+        let desktop = current.window.clone();
+        let width = desktop.width.max(config::MIN_WINDOW_WIDTH);
+        let height = desktop.height.max(config::MIN_WINDOW_HEIGHT);
+        let centered = Rect {
+            x: work.x + ((work.width.saturating_sub(width)) as i32) / 2,
+            y: work.y + ((work.height.saturating_sub(height)) as i32) / 2,
+            width,
+            height,
+        };
+        let saved = Rect {
+            x: desktop.x.unwrap_or(centered.x),
+            y: desktop.y.unwrap_or(centered.y),
+            width,
+            height,
+        };
+        let rect = portrait::leave_portrait(Some(saved), centered, work).bounds;
+        let _ = window.set_always_on_top(false);
+        let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(
+            f64::from(config::MIN_WINDOW_WIDTH),
+            f64::from(config::MIN_WINDOW_HEIGHT),
+        ))));
+        let _ = window.unmaximize();
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            f64::from(rect.width),
+            f64::from(rect.height),
+        )));
+        let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+            f64::from(rect.x),
+            f64::from(rect.y),
+        )));
+        if desktop.maximized {
+            let _ = window.maximize();
+        }
+        change_config(app, |config| config.portrait.active = false);
+        log::info!(
+            "portrait mode off at {},{} {}x{}",
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height
+        );
+    }
+    tray::sync_portrait_check(app, enable);
+    crate::skin::push(app);
 }
 
 fn position_is_on_screen(x: i32, y: i32, app: &AppHandle) -> bool {
@@ -382,17 +559,31 @@ pub fn quit(app: &AppHandle) {
 /// Changes and writes the config as one locked step.
 pub fn change_config(app: &AppHandle, change: impl FnOnce(&mut Config)) {
     let core = app.state::<AppCore>();
-    let previous_skin = core.config_snapshot().skin;
+    let previous = core.config_snapshot();
     let (_, saved) = core.update_config(change);
     if let Err(error) = saved {
         log::warn!("could not save the config: {error}");
     }
-    if core.config_snapshot().skin != previous_skin {
+    let current = core.config_snapshot();
+    if current.skin != previous.skin {
         crate::skin::push(app);
+    }
+    if current.portrait.active
+        && current.portrait.always_on_top != previous.portrait.always_on_top
+    {
+        if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+            let _ = window.set_always_on_top(current.portrait.always_on_top);
+        }
     }
 }
 
 pub fn save_window_state(app: &AppHandle) {
+    // While portrait is active the window carries portrait geometry; the
+    // desktop rectangle stored in `config.window` must stay untouched so the
+    // way back restores it exactly.
+    if app.state::<AppCore>().config_snapshot().portrait.active {
+        return;
+    }
     let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
         return;
     };

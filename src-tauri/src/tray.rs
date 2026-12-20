@@ -19,6 +19,7 @@ pub struct TrayHandles {
     pub start_with_windows: Mutex<CheckMenuItem<Wry>>,
     pub update_checks: Mutex<CheckMenuItem<Wry>>,
     pub download_dialog: Mutex<CheckMenuItem<Wry>>,
+    pub portrait: Mutex<CheckMenuItem<Wry>>,
     /// One entry per zoom step, in menu order: the factor and its check item.
     pub zoom: Mutex<Vec<(f64, CheckMenuItem<Wry>)>>,
 }
@@ -32,6 +33,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         "screenshot",
         "Screenshot to clipboard",
         true,
+        None::<&str>,
+    )?;
+    let portrait = CheckMenuItem::with_id(
+        app,
+        "portrait-mode",
+        "Portrait mode",
+        true,
+        config.portrait.active,
         None::<&str>,
     )?;
     let keep_ready = CheckMenuItem::with_id(
@@ -105,6 +114,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .items(&[
             &open,
+            &portrait,
             &screenshot,
             &first_separator,
             &keep_ready,
@@ -149,9 +159,22 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         start_with_windows: Mutex::new(start_with_windows),
         update_checks: Mutex::new(update_checks),
         download_dialog: Mutex::new(download_dialog),
+        portrait: Mutex::new(portrait),
         zoom: Mutex::new(zoom_items),
     });
     Ok(())
+}
+
+/// Keeps the Portrait mode checkmark in step with the window state, whether
+/// the change came from the tray, the hotkey or the settings window.
+pub fn sync_portrait_check(app: &AppHandle, active: bool) {
+    if let Some(handles) = app.try_state::<TrayHandles>() {
+        if let Ok(item) = handles.portrait.lock() {
+            if let Err(error) = item.set_checked(active) {
+                log::warn!("could not move the portrait checkmark: {error}");
+            }
+        }
+    }
 }
 
 /// Moves the checkmark to the factor in use, so the menu never shows two ticks
@@ -195,6 +218,7 @@ pub fn restore_tooltip_after(app: &AppHandle, delay: Duration) {
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => windowing::summon(app),
+        "portrait-mode" => windowing::toggle_portrait(app),
         "screenshot" => windowing::screenshot_to_clipboard(app),
         "check-updates" => updater::check_from_menu(app),
         "check-updates-auto" => {
