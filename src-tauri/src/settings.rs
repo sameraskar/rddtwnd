@@ -18,7 +18,7 @@ pub const SETTINGS_LABEL: &str = "settings";
 
 /// What the settings page reads back and sends. Every field is typed; an
 /// omitted field in a patch means "leave it alone".
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsPatch {
     pub skin: Option<SkinSettings>,
@@ -30,22 +30,6 @@ pub struct SettingsPatch {
     pub hidden_threshold_minutes: Option<u32>,
     pub gpu_acceleration: Option<bool>,
     pub portrait_always_on_top: Option<bool>,
-}
-
-impl Default for SettingsPatch {
-    fn default() -> Self {
-        Self {
-            skin: None,
-            keep_ready: None,
-            start_with_windows: None,
-            download_complete_dialog: None,
-            update_check_enabled: None,
-            zoom_percent: None,
-            hidden_threshold_minutes: None,
-            gpu_acceleration: None,
-            portrait_always_on_top: None,
-        }
-    }
 }
 
 /// Everything the settings page shows, including read only diagnostics.

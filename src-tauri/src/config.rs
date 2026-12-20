@@ -86,20 +86,11 @@ pub struct Config {
     pub portrait: PortraitSettings,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PortraitSettings {
     pub active: bool,
     pub always_on_top: bool,
-}
-
-impl Default for PortraitSettings {
-    fn default() -> Self {
-        Self {
-            active: false,
-            always_on_top: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -216,19 +207,6 @@ pub const ALL_CARD_BUTTONS: [CardButton; 6] = [
     CardButton::MarkRead,
     CardButton::Overflow,
 ];
-
-impl CardButton {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CardButton::Vote => "vote",
-            CardButton::Comments => "comments",
-            CardButton::Share => "share",
-            CardButton::Save => "save",
-            CardButton::MarkRead => "mark_read",
-            CardButton::Overflow => "overflow",
-        }
-    }
-}
 
 /// Per subreddit memory: the view and sort the user last chose there. A missing
 /// value falls back to the global setting.
@@ -484,23 +462,6 @@ impl SkinSettings {
         self.subreddit_prefs = prefs;
     }
 
-    /// The view to draw a subreddit's feed in: the remembered one, or the
-    /// global setting.
-    pub fn view_for(&self, subreddit: &str) -> ViewType {
-        subreddit_key(subreddit)
-            .and_then(|key| self.subreddit_prefs.get(&key))
-            .and_then(|memory| memory.view)
-            .unwrap_or(self.view)
-    }
-
-    /// The sort remembered for a subreddit, or the global feed sort.
-    pub fn sort_for(&self, subreddit: &str) -> FeedSort {
-        subreddit_key(subreddit)
-            .and_then(|key| self.subreddit_prefs.get(&key))
-            .and_then(|memory| memory.sort)
-            .unwrap_or(self.feed_sort)
-    }
-
     /// Makes room for one more subreddit key when the map is full. The
     /// alphabetically last entry is dropped.
     fn reserve_subreddit_key(&mut self, key: &str) {
@@ -569,17 +530,6 @@ impl Config {
         }
     }
 
-    pub fn is_read(&self, id: &str) -> bool {
-        self.read_post_ids.iter().any(|seen| seen == id)
-    }
-
-    pub fn forget_read(&mut self) {
-        self.read_post_ids.clear();
-    }
-
-    pub fn mark_unread(&mut self, id: &str) {
-        self.read_post_ids.retain(|seen| seen != id);
-    }
 }
 
 fn clean_post_ids(ids: &[String]) -> Vec<String> {
@@ -877,8 +827,13 @@ mod tests {
         save(&path, &config).expect("save skin config");
         let loaded = load(&path);
         assert_eq!(loaded, config);
-        assert_eq!(loaded.skin.view_for("r/RUST"), ViewType::SmallCard);
-        assert_eq!(loaded.skin.sort_for("rust"), FeedSort::Stock);
+        assert_eq!(
+            loaded.skin.subreddit_prefs.get("rust"),
+            Some(&SubredditMemory {
+                view: Some(ViewType::SmallCard),
+                sort: Some(FeedSort::Stock),
+            })
+        );
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
     }
 
@@ -980,8 +935,8 @@ mod tests {
             config.read_post_ids[MAX_READ_POSTS - 1],
             format!("t3_{}", MAX_READ_POSTS + 4)
         );
-        assert!(config.is_read("t3_5"));
-        assert!(!config.is_read("t3_0"));
+        assert!(config.read_post_ids.contains(&"t3_5".to_string()));
+        assert!(!config.read_post_ids.contains(&"t3_0".to_string()));
         config.remember_read(&["t3_5".to_string(), "  ".to_string()]);
         assert_eq!(config.read_post_ids.len(), MAX_READ_POSTS);
         assert_eq!(
@@ -989,10 +944,7 @@ mod tests {
             "t3_5",
             "re-reading an old id moves it to the newest position without duplicating it"
         );
-        config.mark_unread("t3_5");
-        assert!(!config.is_read("t3_5"));
-        config.forget_read();
-        assert!(config.read_post_ids.is_empty());
+        assert_eq!(config.read_post_ids.iter().filter(|seen| *seen == "t3_5").count(), 1);
     }
 
     #[test]
@@ -1013,18 +965,23 @@ mod tests {
     }
 
     #[test]
-    fn subreddit_memory_falls_back_to_the_global_setting() {
+    fn subreddit_memory_is_keyed_by_normalised_subreddit() {
         let mut skin = SkinSettings {
             view: ViewType::Gallery,
             ..SkinSettings::default()
         };
-        assert_eq!(skin.view_for("rust"), ViewType::Gallery);
-        assert_eq!(skin.sort_for("rust"), FeedSort::New);
+        assert!(skin.subreddit_prefs.get("rust").is_none());
         skin.remember_view("r/Rust", ViewType::List);
         skin.remember_sort("Rust", FeedSort::Stock);
-        assert_eq!(skin.view_for("RUST"), ViewType::List);
-        assert_eq!(skin.sort_for("r/rust"), FeedSort::Stock);
-        assert_eq!(skin.view_for("golang"), ViewType::Gallery);
+        assert_eq!(
+            skin.subreddit_prefs.get("rust"),
+            Some(&SubredditMemory {
+                view: Some(ViewType::List),
+                sort: Some(FeedSort::Stock),
+            })
+        );
+        assert!(skin.subreddit_prefs.get("golang").is_none());
+        assert_eq!(skin.view, ViewType::Gallery);
         assert!(subreddit_key("r/").is_none());
         assert_eq!(subreddit_key(" R/Rust "), Some("rust".to_string()));
     }

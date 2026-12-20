@@ -371,7 +371,7 @@ pub fn set_portrait(app: &AppHandle, enable: bool) {
             }
             config.portrait.active = true;
         });
-        let rect = portrait::portrait_rect(work);
+        let rect = portrait::enter_portrait(work).bounds;
         let _ = window.unmaximize();
         let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(
             f64::from(config::MIN_PORTRAIT_WIDTH),

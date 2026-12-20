@@ -184,7 +184,7 @@ pub fn drain_read_ids(app: &AppHandle) {
         };
         let executed =
             ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
-                if !error_code.is_ok() {
+                if error_code.is_err() {
                     return Ok(());
                 }
                 if result.is_empty() {
@@ -226,7 +226,7 @@ pub fn drain_subreddit_prefs(app: &AppHandle) {
         };
         let executed =
             ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
-                if !error_code.is_ok() {
+                if error_code.is_err() {
                     return Ok(());
                 }
                 if result.is_empty() {
