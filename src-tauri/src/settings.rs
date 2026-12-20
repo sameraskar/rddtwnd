@@ -296,7 +296,13 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["$schema", "description", "identifier", "permissions", "windows"]
+            [
+                "$schema",
+                "description",
+                "identifier",
+                "permissions",
+                "windows"
+            ]
         );
     }
 
