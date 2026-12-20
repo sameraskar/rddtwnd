@@ -1,3 +1,4 @@
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -254,8 +255,7 @@ impl Default for InlineMedia {
 
 /// Everything the skin draws. One JSON object is pushed to the page at start
 /// and on every change, so the page and the config never drift apart.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SkinSettings {
     /// Off returns reddit.com to its stock appearance.
     pub enabled: bool,
@@ -285,6 +285,62 @@ pub struct SkinSettings {
     pub inline_media: InlineMedia,
     /// Subreddits pinned at the top of the quick switcher.
     pub favourite_subreddits: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for SkinSettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_value(value))
+    }
+}
+
+fn take_field<T: DeserializeOwned>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    target: &mut T,
+) {
+    let Some(raw) = object.get(name) else {
+        return;
+    };
+    if let Ok(parsed) = serde_json::from_value(raw.clone()) {
+        *target = parsed;
+    }
+}
+
+impl SkinSettings {
+    fn from_value(value: serde_json::Value) -> Self {
+        let mut skin = SkinSettings::default();
+        let Some(object) = value.as_object() else {
+            return skin;
+        };
+        take_field(object, "enabled", &mut skin.enabled);
+        take_field(object, "theme", &mut skin.theme);
+        take_field(object, "accent", &mut skin.accent);
+        take_field(object, "title_scale", &mut skin.title_scale);
+        take_field(object, "comment_scale", &mut skin.comment_scale);
+        take_field(object, "view", &mut skin.view);
+        take_field(object, "thumbnail_side", &mut skin.thumbnail_side);
+        take_field(object, "left_handed", &mut skin.left_handed);
+        take_field(object, "feed_sort", &mut skin.feed_sort);
+        take_field(object, "recent_first", &mut skin.recent_first);
+        take_field(object, "subreddit_prefs", &mut skin.subreddit_prefs);
+        take_field(object, "autoplay_videos", &mut skin.autoplay_videos);
+        take_field(object, "autoplay_gifs", &mut skin.autoplay_gifs);
+        take_field(object, "mute_autoplay", &mut skin.mute_autoplay);
+        take_field(object, "hide_read_posts", &mut skin.hide_read_posts);
+        take_field(object, "nsfw_blur", &mut skin.nsfw_blur);
+        take_field(object, "hide_promoted", &mut skin.hide_promoted);
+        take_field(object, "hide_rail_clutter", &mut skin.hide_rail_clutter);
+        take_field(object, "hide_recommended", &mut skin.hide_recommended);
+        take_field(object, "filters", &mut skin.filters);
+        take_field(object, "card_buttons", &mut skin.card_buttons);
+        take_field(object, "inline_media", &mut skin.inline_media);
+        take_field(object, "favourite_subreddits", &mut skin.favourite_subreddits);
+        skin
+    }
 }
 
 impl Default for SkinSettings {
@@ -352,8 +408,11 @@ pub fn clean_entries(entries: &[String], limit: usize) -> Vec<String> {
 /// spaces. Returns `None` for an empty result.
 pub fn subreddit_key(name: &str) -> Option<String> {
     let lower = name.trim().to_lowercase();
-    let trimmed = lower.trim();
-    let bare = trimmed.strip_prefix("r/").unwrap_or(trimmed).trim();
+    let trimmed = lower.trim().trim_start_matches('/');
+    let bare = trimmed
+        .strip_prefix("r/")
+        .unwrap_or(trimmed)
+        .trim_matches('/');
     if bare.is_empty() {
         return None;
     }
