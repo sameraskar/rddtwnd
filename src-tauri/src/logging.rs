@@ -104,8 +104,11 @@ impl Log for FileLogger {
     }
 }
 
-/// Installs the one process wide logger. Called once, from setup.
+/// Installs the one process wide logger. The first call wins; later calls do nothing.
 pub fn init(dir: &Path) {
+    if LOG_DIR.get().is_some() {
+        return;
+    }
     let _ = fs::create_dir_all(dir);
     let _ = LOG_DIR.set(dir.to_path_buf());
     let logger = FileLogger {
@@ -120,6 +123,29 @@ pub fn init(dir: &Path) {
     if log::set_logger(logger).is_ok() {
         log::set_max_level(LevelFilter::Info);
     }
+}
+
+/// The Tauri identifier. Tauri puts the local data folder at
+/// `%LOCALAPPDATA%\<identifier>`, so the log can start before the app exists.
+/// A test keeps this equal to `tauri.conf.json`.
+pub const IDENTIFIER: &str = "com.samer.rddtwnd";
+
+/// The log folder under a local app data root.
+pub fn log_dir_under(local_app_data: &Path) -> PathBuf {
+    local_app_data.join(IDENTIFIER).join("logs")
+}
+
+/// Starts the log and the panic hook as the first thing `main` does, before
+/// the Tauri builder runs. A panic while plugins start or while setup runs
+/// then still lands in rddtwnd.log. Falls back to the temp folder when
+/// LOCALAPPDATA is missing, so the log never fails to start.
+pub fn init_early() {
+    let root = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    init(&log_dir_under(&root));
+    install_panic_hook();
+    log::info!("logging started before the app builder");
 }
 
 /// Where the rotating log files live, for the Send log report.
@@ -265,6 +291,17 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_early_log_folder_follows_the_tauri_identifier() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json parses");
+        assert_eq!(config["identifier"].as_str(), Some(IDENTIFIER));
+        assert_eq!(
+            log_dir_under(Path::new("root")),
+            Path::new("root").join(IDENTIFIER).join("logs")
+        );
+    }
 
     #[test]
     fn timestamps_are_readable_utc() {

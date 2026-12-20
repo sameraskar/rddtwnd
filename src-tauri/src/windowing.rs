@@ -18,14 +18,29 @@ const WRYS_DEFAULT_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let local = app.path().app_local_data_dir()?;
-    std::fs::create_dir_all(&local)?;
-    let log_dir = local.join("logs");
-    logging::init(&log_dir);
+    // The log already runs (`logging::init_early` in main). `init` here is a
+    // no-op unless that early start failed to find a folder.
+    let local = match app.path().app_local_data_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            let fallback = std::env::temp_dir().join(logging::IDENTIFIER);
+            log::error!(
+                "could not resolve the local data folder: {error}; using {}",
+                fallback.display()
+            );
+            fallback
+        }
+    };
+    if let Err(error) = std::fs::create_dir_all(&local) {
+        log::error!("could not create {}: {error}", local.display());
+    }
+    logging::init(&local.join("logs"));
     log::info!("RddtWnd {} starting", env!("CARGO_PKG_VERSION"));
+    log::info!("setup: data folder ready at {}", local.display());
 
     let config_file = local.join("config.json");
     let config = config::load(&config_file);
+    log::info!("setup: config loaded from {}", config_file.display());
     if !config_file.exists() {
         if let Err(error) = config::save(&config_file, &config) {
             log::warn!("could not write the default config: {error}");
@@ -79,12 +94,19 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
     let registered = hotkeys::register(app);
     app.manage(registered);
-    tray::build(app)?;
+    log::info!("setup: hotkeys registered");
+    // A tray failure must not stop the app. Without a tray the window still opens.
+    match tray::build(app) {
+        Ok(()) => log::info!("setup: tray built"),
+        Err(error) => log::error!("setup: the tray could not be built: {error}"),
+    }
 
     if started_by_windows {
         log::info!("started by Windows, staying in the tray until summoned");
     } else if let Err(error) = create_window(app) {
         log::error!("could not create the window: {error}");
+    } else {
+        log::info!("setup: window created");
     }
 
     start_threshold_watch(app.clone());

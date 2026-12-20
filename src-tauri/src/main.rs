@@ -24,7 +24,9 @@ mod windowing;
 mod zoom;
 
 fn main() {
-    tauri::Builder::default()
+    // First lines of the process: the log and the panic hook exist before any plugin or setup code runs.
+    logging::init_early();
+    let built = tauri::Builder::default()
         // The single instance plugin has to be first so a second launch reaches it.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             log::info!("second launch detected, summoning the window");
@@ -44,10 +46,12 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
+            log::info!("setup entered");
             app_identity::install(app.handle());
+            log::info!("setup: identity done");
             windowing::setup(app.handle())?;
-            logging::install_panic_hook();
             updater::start(app.handle().clone());
+            log::info!("setup: finished");
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -58,9 +62,22 @@ fn main() {
             settings::update_settings,
             settings::save_support_log,
         ])
-        .build(tauri::generate_context!())
-        .expect("failed to build the RddtWnd application")
-        .run(|app, event| {
-            windowing::on_run_event(app, &event);
-        });
+        .build(tauri::generate_context!());
+
+    match built {
+        Ok(app) => {
+            log::info!("app built, entering the run loop");
+            app.run(|app, event| {
+                windowing::on_run_event(app, &event);
+            });
+        }
+        Err(error) => {
+            log::error!("the app could not be built: {error}");
+            dialogs::tell(
+                "RddtWnd could not start",
+                &format!("RddtWnd stopped while starting: {error}"),
+            );
+            std::process::exit(1);
+        }
+    }
 }
