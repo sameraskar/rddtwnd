@@ -7,7 +7,10 @@
 //! The transport, the signature check and the installer come from
 //! tauri-plugin-updater. The endpoint is the latest GitHub release manifest and
 //! the public key is pinned in tauri.conf.json, so a tampered manifest or
-//! installer is refused.
+//! installer is refused. Until the owner generates a keypair the key is an
+//! empty string and there is no endpoint. The plugin still needs a
+//! plugins.updater object with a pubkey field, or building the app fails,
+//! and every check then ends as a logged failure.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -399,6 +402,19 @@ mod tests {
         NOW.saturating_sub(seconds).to_string()
     }
 
+    #[test]
+    fn the_config_carries_the_updater_section_the_plugin_requires() {
+        // tauri-plugin-updater deserializes `plugins.updater` at startup and its
+        // `pubkey` field has no default. Without the section the app builder
+        // returns an error before setup runs. Until the owner generates a
+        // keypair, the key stays empty and no endpoint is configured.
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json parses");
+        let updater = &config["plugins"]["updater"];
+        assert!(updater.is_object(), "plugins.updater must be an object");
+        assert_eq!(updater["pubkey"].as_str(), Some(""));
+        assert!(updater.get("endpoints").is_none(), "no endpoint yet");
+    }
     #[test]
     fn a_check_is_due_at_twenty_four_hours_and_not_before() {
         let day = CHECK_INTERVAL.as_secs();
