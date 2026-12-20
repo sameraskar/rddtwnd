@@ -25,8 +25,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, DownloadStartingEventHandler,
-    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
-    ProcessFailedEventHandler, StateChangedEventHandler,
+    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
 };
 use windows::core::{Interface, BOOL, PCWSTR, PWSTR};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -144,6 +144,7 @@ pub fn open_blocked(app: &AppHandle, url: &Url) {
 /// Installs the handlers on every created window, recreations included.
 pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
     let hook_app = app.clone();
+    let recent_app = app.clone();
     let nav_app = app.clone();
     let failed_app = app.clone();
     let download_app = app.clone();
@@ -163,6 +164,44 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
         log::info!("downloads folder: {}", downloads_dir.display());
         install_click_forwarding(&core);
         crate::skin::install(&core, &skin_config);
+
+        // Recent first: redirect feed and search navigations to Reddit's own
+        // New sort before the page starts loading. Cancelling and navigating
+        // replaces the pending entry, so Back is not trapped in a loop.
+        let recent_handler =
+            NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+                let (Some(sender), Some(args)) = (sender, args) else {
+                    return Ok(());
+                };
+                let enabled = recent_app
+                    .state::<AppCore>()
+                    .config_snapshot()
+                    .skin
+                    .recent_first;
+                if !enabled {
+                    return Ok(());
+                }
+                let uri = read_wide(|value| unsafe { args.Uri(value) }).unwrap_or_default();
+                let Some(mapped) = crate::recent::recent_url(&uri, true) else {
+                    return Ok(());
+                };
+                let wide: Vec<u16> = mapped
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                if let Err(error) = unsafe { args.SetCancel(true) } {
+                    log::warn!("could not cancel a feed navigation: {error}");
+                    return Ok(());
+                }
+                if let Err(error) = unsafe { sender.Navigate(PCWSTR(wide.as_ptr())) } {
+                    log::warn!("could not open the New sorted feed: {error}");
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        if let Err(error) = unsafe { core.add_NavigationStarting(&recent_handler, &mut token) } {
+            log::warn!("recent first handler not installed: {error}");
+        }
 
         let new_window_handler =
             NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {

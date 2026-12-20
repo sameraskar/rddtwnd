@@ -249,6 +249,50 @@ fn primary_work_area(app: &AppHandle) -> Rect {
     logical_work_area(app.primary_monitor().ok().flatten())
 }
 
+/// Flips Recent first. Turning it off reloads the unsorted URL when the
+/// current feed was mapped to New, so the change is visible at once.
+pub fn toggle_recent_first(app: &AppHandle) {
+    let was_on = app.state::<AppCore>().config_snapshot().skin.recent_first;
+    change_config(app, |config| {
+        config.skin.recent_first = !was_on;
+    });
+    if was_on {
+        if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+            if let Ok(url) = window.url() {
+                let mut target = url.clone();
+                let mut changed = false;
+                let path = url.path().trim_end_matches('/').to_string();
+                if let Some(base) = path.strip_suffix("/new") {
+                    target.set_path(if base.is_empty() { "/" } else { base });
+                    changed = true;
+                }
+                let sort_new = url
+                    .query_pairs()
+                    .any(|(key, value)| key.eq_ignore_ascii_case("sort") && value == "new");
+                if sort_new {
+                    let pairs: Vec<(String, String)> = url
+                        .query_pairs()
+                        .filter(|(key, _)| !key.eq_ignore_ascii_case("sort"))
+                        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                        .collect();
+                    target.set_query(None);
+                    {
+                        let mut query = target.query_pairs_mut();
+                        for (key, value) in pairs {
+                            query.append_pair(&key, &value);
+                        }
+                    }
+                    changed = true;
+                }
+                if changed {
+                    let _ = window.navigate(target);
+                }
+            }
+        }
+    }
+    tray::sync_recent_check(app, !was_on);
+}
+
 pub fn toggle_portrait(app: &AppHandle) {
     let active = app.state::<AppCore>().config_snapshot().portrait.active;
     set_portrait(app, !active);
@@ -567,6 +611,9 @@ pub fn change_config(app: &AppHandle, change: impl FnOnce(&mut Config)) {
     let current = core.config_snapshot();
     if current.skin != previous.skin {
         crate::skin::push(app);
+    }
+    if current.skin.recent_first != previous.skin.recent_first {
+        tray::sync_recent_check(app, current.skin.recent_first);
     }
     if current.portrait.active
         && current.portrait.always_on_top != previous.portrait.always_on_top

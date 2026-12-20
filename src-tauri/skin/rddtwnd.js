@@ -108,10 +108,11 @@
     accent: "#ff4500",
     title_scale: 1,
     comment_scale: 1,
-    view: "cards2",
+    view: "large_card_fixed",
     thumbnail_side: "right",
     left_handed: false,
     feed_sort: "new",
+    recent_first: true,
     autoplay_videos: false,
     autoplay_gifs: false,
     mute_autoplay: true,
@@ -146,6 +147,9 @@
     switcher: null,
     listenersAttached: false,
     activePlayer: null,
+    recentHooks: null,
+    recentRedirect: null,
+    media: null,
   };
 
   function tryFirst(root, selectorList) {
@@ -765,6 +769,8 @@
 
   function destroy() {
     stopObservers();
+    removeRecentHooks();
+    restoreAllMedia();
     clearChrome();
     resetRemovalMarks();
     state.pendingPosts = [];
@@ -1779,6 +1785,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     for (const comment of allComments()) {
       decorateComment(comment);
     }
+    applyMediaPolicy(settings);
     ensureThreadNav();
   }
 
@@ -1846,6 +1853,15 @@ shreddit-post:has(+ .rddtwnd-actions),
     for (const root of roots) {
       try {
         applyRemovalToRoot(root, settings);
+      } catch (_) {}
+    }
+    const media = state.media;
+    const mediaRoots = roots.concat(media ? media.pending : []);
+    if (media) media.pending = [];
+    for (const root of mediaRoots) {
+      if (!root || root.isConnected === false) continue;
+      try {
+        applyMediaPolicy(settings, root);
       } catch (_) {}
     }
     ensureThreadNav();
@@ -2235,6 +2251,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     }
     writeFlags(settings);
     writeStyle(settings);
+    installRecentHooks(settings);
     if (!state.listenersAttached) {
       document.addEventListener("click", onCaptureClick, true);
       state.listenersAttached = true;
@@ -2259,6 +2276,565 @@ shreddit-post:has(+ .rddtwnd-actions),
     }
   }
 
+  // ---- Recent first --------------------------------------------------------
+  // Same rules as src-tauri/src/recent.rs. Keep the two copies in step.
+  const RECENT_FEED_HOSTS = [
+    "reddit.com",
+    "www.reddit.com",
+    "old.reddit.com",
+    "new.reddit.com",
+    "m.reddit.com",
+    "np.reddit.com",
+  ];
+  const RECENT_SKIP_FIRST = [
+    "user",
+    "u",
+    "profile",
+    "settings",
+    "prefs",
+    "message",
+    "messages",
+    "submit",
+    "account",
+    "login",
+    "register",
+    "chat",
+    "mod",
+  ];
+
+  function recentTarget(input, enabled) {
+    if (enabled === false) return null;
+    let url;
+    try {
+      url = new URL(input);
+    } catch (_) {
+      return null;
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    if (!RECENT_FEED_HOSTS.includes(host)) return null;
+    for (const key of url.searchParams.keys()) {
+      if (key.toLowerCase() === "sort") return null;
+    }
+    const segments = url.pathname.split("/").filter(Boolean);
+    const lower = segments.map((segment) => segment.toLowerCase());
+    if (lower.some((segment) => segment === "comments" || segment === "wiki")) return null;
+    const customFeed =
+      (lower.length === 4 &&
+        (lower[0] === "r" || lower[0] === "user" || lower[0] === "u") &&
+        lower[2] === "m") ||
+      (lower.length === 2 && lower[0] === "m");
+    if (customFeed) {
+      url.pathname = url.pathname.replace(/\/+$/, "") + "/new/";
+      const mapped = url.toString();
+      return mapped === input ? null : mapped;
+    }
+    if (lower.length && RECENT_SKIP_FIRST.includes(lower[0])) return null;
+    if (!lower.length) {
+      url.pathname = "/new/";
+      return url.toString();
+    }
+    if (lower[lower.length - 1] === "search") {
+      url.searchParams.append("sort", "new");
+      return url.toString();
+    }
+    if (lower.length === 2 && lower[0] === "r") {
+      url.pathname = "/r/" + segments[1] + "/new/";
+      return url.toString();
+    }
+    return null;
+  }
+
+  function installRecentHooks(settings) {
+    const enabled = settings && settings.recent_first !== false;
+    const loc = window.location;
+    if (!enabled) {
+      removeRecentHooks();
+      return;
+    }
+    if (!loc || !window.history) return;
+    if (typeof window.history.pushState !== "function") return;
+    const redirect = (href) => {
+      const current = state.settings;
+      if (!current || current.recent_first === false) return false;
+      let absolute;
+      try {
+        absolute = new URL(href, loc.href).href;
+      } catch (_) {
+        return false;
+      }
+      const mapped = recentTarget(absolute, true);
+      if (!mapped) return false;
+      try {
+        loc.replace(mapped);
+      } catch (_) {}
+      return true;
+    };
+    state.recentRedirect = redirect;
+    if (!state.recentHooks) {
+      const hooks = {
+        push: window.history.pushState,
+        replace: window.history.replaceState,
+        onPop: null,
+      };
+      window.history.pushState = function (data, unused, url) {
+        if (url !== undefined && url !== null && state.recentRedirect) {
+          if (state.recentRedirect(String(url))) return undefined;
+        }
+        return hooks.push.apply(this, arguments);
+      };
+      window.history.replaceState = function (data, unused, url) {
+        if (url !== undefined && url !== null && state.recentRedirect) {
+          if (state.recentRedirect(String(url))) return undefined;
+        }
+        return hooks.replace.apply(this, arguments);
+      };
+      hooks.onPop = () => {
+        if (state.recentRedirect) state.recentRedirect(loc.href);
+      };
+      try {
+        window.addEventListener("popstate", hooks.onPop);
+      } catch (_) {}
+      state.recentHooks = hooks;
+    }
+    let here = null;
+    try {
+      here = recentTarget(loc.href, true);
+    } catch (_) {}
+    if (here) {
+      try {
+        loc.replace(here);
+      } catch (_) {}
+    }
+  }
+
+  function removeRecentHooks() {
+    state.recentRedirect = null;
+    const hooks = state.recentHooks;
+    if (!hooks) return;
+    state.recentHooks = null;
+    try {
+      if (window.history) {
+        window.history.pushState = hooks.push;
+        window.history.replaceState = hooks.replace;
+      }
+      if (hooks.onPop) window.removeEventListener("popstate", hooks.onPop);
+    } catch (_) {}
+  }
+
+  // ---- Autoplay and gif controls -------------------------------------------
+  // Video and gif previews are paused unless their toggle allows autoplay. A
+  // deliberate click or keypress on the player always plays, with stock
+  // controls and sound. True gif images only get swapped when Reddit exposes a
+  // static preview attribute on the element; no canvas frame extraction.
+  function mediaStore() {
+    if (!state.media) {
+      state.media = {
+        videos: new Map(),
+        gifs: new Map(),
+        intent: new WeakMap(),
+        shadowRoots: new WeakSet(),
+        observers: [],
+        pending: [],
+        gestureAttached: false,
+        onGesture: null,
+      };
+    }
+    return state.media;
+  }
+
+  function observeShadowRoot(shadowRoot, media) {
+    if (!shadowRoot || media.shadowRoots.has(shadowRoot)) return;
+    if (typeof MutationObserver !== "function") return;
+    media.shadowRoots.add(shadowRoot);
+    try {
+      const observer = new MutationObserver((mutations) => {
+        const settings = state.settings;
+        if (!settings || !settings.enabled) return;
+        let added = false;
+        for (const mutation of mutations) {
+          for (const node of mutation.addedNodes) {
+            if (node.nodeType === 1 && !(node.hasAttribute && node.hasAttribute("data-rddtwnd"))) {
+              media.pending.push(node);
+              added = true;
+            }
+          }
+        }
+        if (added) scheduleScan();
+      });
+      observer.observe(shadowRoot, { childList: true, subtree: true });
+      media.observers.push(observer);
+      state.observers.push(observer);
+    } catch (_) {}
+  }
+
+  function deepWalk(root, visit) {
+    if (!root) return;
+    const media = mediaStore();
+    if (root.nodeType === 1) visit(root);
+    let nodes;
+    try {
+      nodes = root.querySelectorAll("*");
+    } catch (_) {
+      nodes = [];
+    }
+    for (const node of nodes) {
+      visit(node);
+      if (node.shadowRoot) {
+        observeShadowRoot(node.shadowRoot, media);
+        deepWalk(node.shadowRoot, visit);
+      }
+    }
+  }
+
+  function collectDeepVideos(root) {
+    const found = [];
+    deepWalk(root, (node) => {
+      if (node.tagName === "VIDEO") found.push(node);
+    });
+    return found;
+  }
+
+  function isGifVideo(video) {
+    if (video.loop) return true;
+    if (video.hasAttribute && video.hasAttribute("loop")) return true;
+    const muted = video.muted || (video.hasAttribute && video.hasAttribute("muted"));
+    return Boolean(muted) && !video.controls;
+  }
+
+  function markIntent(video) {
+    if (!video) return;
+    mediaStore().intent.set(video, Date.now());
+  }
+
+  function hasIntent(video) {
+    const at = mediaStore().intent.get(video) || 0;
+    return Date.now() - at < 4000;
+  }
+
+  function markGesture(event) {
+    if (!event) return;
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+    for (const node of path) {
+      if (!node || node.nodeType !== 1) continue;
+      if (node.tagName === "VIDEO") {
+        markIntent(node);
+        return;
+      }
+      const tag = node.tagName || "";
+      const container =
+        tag === "SHREDDIT-POST" ||
+        tag === "ARTICLE" ||
+        tag.indexOf("PLAYER") !== -1 ||
+        tag.indexOf("MEDIA") !== -1 ||
+        Boolean(node.shadowRoot);
+      if (!container) continue;
+      const videos = collectDeepVideos(node);
+      if (videos.length) {
+        for (const video of videos) markIntent(video);
+        return;
+      }
+    }
+  }
+
+  function ensureGestureListener(media) {
+    if (media.gestureAttached) return;
+    media.gestureAttached = true;
+    media.onGesture = markGesture;
+    for (const name of ["pointerdown", "mousedown", "touchstart", "click", "keydown"]) {
+      try {
+        document.addEventListener(name, media.onGesture, true);
+      } catch (_) {}
+    }
+  }
+
+  function onVideoPlay(video) {
+    const settings = state.settings;
+    const media = state.media;
+    if (!settings || !settings.enabled || !media) return;
+    const record = media.videos.get(video);
+    if (!record) return;
+    const gif = isGifVideo(video);
+    const blocked = gif
+      ? !(settings.autoplay_gifs && settings.autoplay_videos)
+      : !settings.autoplay_videos;
+    if (blocked) {
+      if (!hasIntent(video)) {
+        try {
+          video.pause();
+        } catch (_) {}
+      }
+      return;
+    }
+    if (hasIntent(video)) {
+      if (record.muted === false && record.weMuted) {
+        try {
+          video.muted = false;
+        } catch (_) {}
+        record.weMuted = false;
+      }
+    } else if (settings.mute_autoplay) {
+      if (record.muted === false) record.weMuted = true;
+      try {
+        video.muted = true;
+      } catch (_) {}
+    } else if (record.weMuted) {
+      try {
+        video.muted = record.muted;
+      } catch (_) {}
+      record.weMuted = false;
+    }
+  }
+
+  function touchVideo(video, media) {
+    const existing = media.videos.get(video);
+    if (existing) return existing;
+    const record = {
+      autoplay: Boolean(video.autoplay || (video.hasAttribute && video.hasAttribute("autoplay"))),
+      preload: video.getAttribute ? video.getAttribute("preload") : null,
+      muted: Boolean(video.muted || (video.hasAttribute && video.hasAttribute("muted"))),
+      hadAutoplay: Boolean(video.autoplay || (video.hasAttribute && video.hasAttribute("autoplay"))),
+      weMuted: false,
+      wasBlocked: false,
+      handlers: [],
+      onPlay: null,
+    };
+    media.videos.set(video, record);
+    const mark = () => markIntent(video);
+    for (const name of ["pointerdown", "mousedown", "touchstart", "click", "keydown"]) {
+      record.handlers.push([name, mark]);
+      try {
+        video.addEventListener(name, mark, true);
+      } catch (_) {}
+    }
+    record.onPlay = () => onVideoPlay(video);
+    try {
+      video.addEventListener("play", record.onPlay);
+    } catch (_) {}
+    return record;
+  }
+
+  function applyVideoPolicy(video, settings, media) {
+    const record = touchVideo(video, media);
+    const gif = isGifVideo(video);
+    const blocked = gif
+      ? !(settings.autoplay_gifs && settings.autoplay_videos)
+      : !settings.autoplay_videos;
+    if (blocked) {
+      record.wasBlocked = true;
+      try {
+        video.autoplay = false;
+      } catch (_) {}
+      try {
+        if (video.removeAttribute) video.removeAttribute("autoplay");
+        video.setAttribute("preload", "metadata");
+        video.setAttribute("data-rddtwnd-autoplay", "off");
+      } catch (_) {}
+      try {
+        if (video.paused === false) video.pause();
+      } catch (_) {}
+      return;
+    }
+    const wasBlocked = record.wasBlocked;
+    record.wasBlocked = false;
+    try {
+      if (video.removeAttribute) video.removeAttribute("data-rddtwnd-autoplay");
+    } catch (_) {}
+    if (wasBlocked) {
+      try {
+        video.autoplay = record.autoplay;
+        if (record.autoplay) video.setAttribute("autoplay", "");
+      } catch (_) {}
+      try {
+        if (record.preload === null) video.removeAttribute("preload");
+        else video.setAttribute("preload", record.preload);
+      } catch (_) {}
+      try {
+        video.muted = record.muted;
+      } catch (_) {}
+      record.weMuted = false;
+      if (record.hadAutoplay && !hasIntent(video)) {
+        if (settings.mute_autoplay) {
+          if (record.muted === false) record.weMuted = true;
+          try {
+            video.muted = true;
+          } catch (_) {}
+        }
+        try {
+          const playback = video.play();
+          if (playback && typeof playback.catch === "function") playback.catch(() => {});
+        } catch (_) {}
+      }
+      return;
+    }
+    if (hasIntent(video)) {
+      if (record.muted === false && record.weMuted) {
+        try {
+          video.muted = false;
+        } catch (_) {}
+        record.weMuted = false;
+      }
+    } else if (settings.mute_autoplay && record.hadAutoplay) {
+      if (record.muted === false) record.weMuted = true;
+      try {
+        video.muted = true;
+      } catch (_) {}
+    } else if (!settings.mute_autoplay && record.weMuted) {
+      try {
+        video.muted = record.muted;
+      } catch (_) {}
+      record.weMuted = false;
+    }
+  }
+
+  function isGifSource(src) {
+    return /\.gif(?:[?#]|$)/i.test(String(src || ""));
+  }
+
+  function staticPreviewFor(img) {
+    const names = ["data-static-preview", "data-preview-src", "data-preview", "poster"];
+    for (const name of names) {
+      const value = img.getAttribute && img.getAttribute(name);
+      if (value && !isGifSource(value)) return value;
+    }
+    const parent = img.parentElement;
+    if (parent && parent.getAttribute) {
+      for (const name of names) {
+        const value = parent.getAttribute(name);
+        if (value && !isGifSource(value)) return value;
+      }
+    }
+    return null;
+  }
+
+  function restoreGifSource(img, record) {
+    if (!record || !record.active) return;
+    record.active = false;
+    try {
+      if (img.setAttribute) img.setAttribute("src", record.original);
+      img.removeAttribute("data-rddtwnd-gif");
+    } catch (_) {}
+  }
+
+  function applyGifPolicy(img, settings, media) {
+    const record = media.gifs.get(img);
+    if (record && record.clicked) return;
+    const src = img.getAttribute ? img.getAttribute("src") : img.src;
+    if (!record && !isGifSource(src)) return;
+    if (!settings.autoplay_gifs) {
+      if (record) {
+        if (!record.active) {
+          record.active = true;
+          try {
+            img.setAttribute("data-rddtwnd-gif", "static");
+            img.setAttribute("src", record.preview);
+          } catch (_) {}
+        }
+        return;
+      }
+      const preview = staticPreviewFor(img);
+      if (!preview) {
+        try {
+          if (img.setAttribute) img.setAttribute("data-rddtwnd-gif", "unsupported");
+        } catch (_) {}
+        return;
+      }
+      const fresh = {
+        original: src,
+        preview,
+        active: true,
+        clicked: false,
+        onClick: null,
+      };
+      fresh.onClick = () => {
+        fresh.clicked = true;
+        restoreGifSource(img, fresh);
+      };
+      media.gifs.set(img, fresh);
+      try {
+        img.setAttribute("data-rddtwnd-gif", "static");
+        img.setAttribute("src", preview);
+        img.addEventListener("click", fresh.onClick, true);
+      } catch (_) {}
+      return;
+    }
+    if (record) restoreGifSource(img, record);
+    try {
+      if (img.removeAttribute) img.removeAttribute("data-rddtwnd-gif");
+    } catch (_) {}
+  }
+
+  function applyMediaPolicy(settings, scope) {
+    if (!settings || !settings.enabled) return;
+    const media = mediaStore();
+    ensureGestureListener(media);
+    const root = scope || document.documentElement || document.body;
+    if (!root) return;
+    deepWalk(root, (node) => {
+      if (node.tagName === "VIDEO") {
+        applyVideoPolicy(node, settings, media);
+      } else if (node.tagName === "IMG") {
+        applyGifPolicy(node, settings, media);
+      }
+    });
+  }
+
+  function restoreAllMedia() {
+    const media = state.media;
+    if (!media) return;
+    if (media.onGesture) {
+      for (const name of ["pointerdown", "mousedown", "touchstart", "click", "keydown"]) {
+        try {
+          document.removeEventListener(name, media.onGesture, true);
+        } catch (_) {}
+      }
+    }
+    for (const observer of media.observers) {
+      try {
+        observer.disconnect();
+      } catch (_) {}
+    }
+    for (const [video, record] of media.videos) {
+      try {
+        if (video.removeAttribute) video.removeAttribute("data-rddtwnd-autoplay");
+        if (video.removeAttribute) video.removeAttribute("autoplay");
+      } catch (_) {}
+      try {
+        video.autoplay = record.autoplay;
+        if (record.autoplay) video.setAttribute("autoplay", "");
+      } catch (_) {}
+      try {
+        if (record.preload === null) video.removeAttribute("preload");
+        else video.setAttribute("preload", record.preload);
+      } catch (_) {}
+      try {
+        video.muted = record.muted;
+      } catch (_) {}
+      for (const [name, handler] of record.handlers || []) {
+        try {
+          video.removeEventListener(name, handler, true);
+        } catch (_) {}
+      }
+      if (record.onPlay) {
+        try {
+          video.removeEventListener("play", record.onPlay);
+        } catch (_) {}
+      }
+    }
+    for (const [img, record] of media.gifs) {
+      if (record.onClick) {
+        try {
+          img.removeEventListener("click", record.onClick, true);
+        } catch (_) {}
+      }
+      if (record.active) restoreGifSource(img, record);
+      try {
+        if (img.removeAttribute) img.removeAttribute("data-rddtwnd-gif");
+      } catch (_) {}
+    }
+    state.media = null;
+  }
+
   window.__rddtwnd = {
     version: 2,
     apply,
@@ -2276,6 +2852,11 @@ shreddit-post:has(+ .rddtwnd-actions),
       isAwardControl,
       isNoiseControl,
       railHeadingKind,
+      recentUrl: (input, enabled = true) => recentTarget(input, enabled),
+      mediaAllowed: (video, settings) =>
+        isGifVideo(video)
+          ? Boolean(settings.autoplay_gifs && settings.autoplay_videos)
+          : Boolean(settings.autoplay_videos),
     },
   };
 

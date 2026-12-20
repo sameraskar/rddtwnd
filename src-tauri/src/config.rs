@@ -166,8 +166,9 @@ pub enum ViewType {
     LargeCardFixed,
     LargeCardFull,
     Gallery,
-    #[default]
     Cards2,
+    #[default]
+    LargeCardFixed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -290,6 +291,8 @@ pub struct SkinSettings {
     pub thumbnail_side: ThumbnailSide,
     pub left_handed: bool,
     pub feed_sort: FeedSort,
+    /// Rewrite feeds and searches to Reddit's own New sorting by URL.
+    pub recent_first: bool,
     /// Keyed by lower-case subreddit name without the `r/` prefix.
     pub subreddit_prefs: BTreeMap<String, SubredditMemory>,
     pub autoplay_videos: bool,
@@ -319,6 +322,7 @@ impl Default for SkinSettings {
             thumbnail_side: ThumbnailSide::Right,
             left_handed: false,
             feed_sort: FeedSort::New,
+            recent_first: true,
             subreddit_prefs: BTreeMap::new(),
             autoplay_videos: false,
             autoplay_gifs: false,
@@ -702,10 +706,11 @@ mod tests {
         assert_eq!(skin.accent, DEFAULT_ACCENT);
         assert_eq!(skin.title_scale, 1.0);
         assert_eq!(skin.comment_scale, 1.0);
-        assert_eq!(skin.view, ViewType::Cards2);
+        assert_eq!(skin.view, ViewType::LargeCardFixed);
         assert_eq!(skin.thumbnail_side, ThumbnailSide::Right);
         assert!(!skin.left_handed);
         assert_eq!(skin.feed_sort, FeedSort::New);
+        assert!(skin.recent_first);
         assert!(!skin.autoplay_videos);
         assert!(!skin.autoplay_gifs);
         assert!(skin.mute_autoplay);

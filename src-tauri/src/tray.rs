@@ -20,6 +20,7 @@ pub struct TrayHandles {
     pub update_checks: Mutex<CheckMenuItem<Wry>>,
     pub download_dialog: Mutex<CheckMenuItem<Wry>>,
     pub portrait: Mutex<CheckMenuItem<Wry>>,
+    pub recent: Mutex<CheckMenuItem<Wry>>,
     /// One entry per zoom step, in menu order: the factor and its check item.
     pub zoom: Mutex<Vec<(f64, CheckMenuItem<Wry>)>>,
 }
@@ -41,6 +42,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         "Portrait mode",
         true,
         config.portrait.active,
+        None::<&str>,
+    )?;
+    let recent = CheckMenuItem::with_id(
+        app,
+        "recent-first",
+        "Recent first",
+        true,
+        config.skin.recent_first,
         None::<&str>,
     )?;
     let keep_ready = CheckMenuItem::with_id(
@@ -115,6 +124,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .items(&[
             &open,
             &portrait,
+            &recent,
             &screenshot,
             &first_separator,
             &keep_ready,
@@ -160,6 +170,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         update_checks: Mutex::new(update_checks),
         download_dialog: Mutex::new(download_dialog),
         portrait: Mutex::new(portrait),
+        recent: Mutex::new(recent),
         zoom: Mutex::new(zoom_items),
     });
     Ok(())
@@ -167,6 +178,17 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
 
 /// Keeps the Portrait mode checkmark in step with the window state, whether
 /// the change came from the tray, the hotkey or the settings window.
+/// Keeps the Recent first checkmark in step with the config.
+pub fn sync_recent_check(app: &AppHandle, active: bool) {
+    if let Some(handles) = app.try_state::<TrayHandles>() {
+        if let Ok(item) = handles.recent.lock() {
+            if let Err(error) = item.set_checked(active) {
+                log::warn!("could not move the recent first checkmark: {error}");
+            }
+        }
+    }
+}
+
 pub fn sync_portrait_check(app: &AppHandle, active: bool) {
     if let Some(handles) = app.try_state::<TrayHandles>() {
         if let Ok(item) = handles.portrait.lock() {
@@ -219,6 +241,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => windowing::summon(app),
         "portrait-mode" => windowing::toggle_portrait(app),
+        "recent-first" => windowing::toggle_recent_first(app),
         "screenshot" => windowing::screenshot_to_clipboard(app),
         "check-updates" => updater::check_from_menu(app),
         "check-updates-auto" => {
