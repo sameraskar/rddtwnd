@@ -785,6 +785,7 @@
     pauseActivePlayer();
     if (state.listenersAttached) {
       document.removeEventListener("click", onCaptureClick, true);
+      document.removeEventListener("keydown", onShortcutKey, true);
       state.listenersAttached = false;
     }
     const html = document.documentElement;
@@ -2254,6 +2255,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     installRecentHooks(settings);
     if (!state.listenersAttached) {
       document.addEventListener("click", onCaptureClick, true);
+      document.addEventListener("keydown", onShortcutKey, true);
       state.listenersAttached = true;
     }
     // Settings can change the buttons, header and blur states, so the skin's
@@ -2833,6 +2835,232 @@ shreddit-post:has(+ .rddtwnd-actions),
       } catch (_) {}
     }
     state.media = null;
+  }
+
+  // ---- Keyboard shortcuts --------------------------------------------------
+  // j/k move between posts, o or Enter open, u/d vote, c opens comments, s
+  // shares, p toggles portrait mode and r toggles Recent first. Typing in any
+  // field, dialog or media overlay leaves the keys with Reddit.
+  function shortcutTyping(event) {
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+    for (const node of path) {
+      if (!node || node.nodeType !== 1) continue;
+      const tag = (node.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (node.isContentEditable) return true;
+      const role = node.getAttribute && node.getAttribute("role");
+      if (role === "textbox" || role === "searchbox" || role === "combobox") return true;
+    }
+    return false;
+  }
+
+  function visiblePosts() {
+    return allPosts().filter((post) => {
+      if (!post || post.hidden) return false;
+      if (post.getAttribute && post.getAttribute("data-rddtwnd-filtered") !== null) return false;
+      const rect = post.getBoundingClientRect ? post.getBoundingClientRect() : null;
+      return !rect || rect.height > 0;
+    });
+  }
+
+  function focusedPostIndex(posts) {
+    const active = document.activeElement;
+    if (active) {
+      let index = posts.indexOf(active);
+      if (index < 0 && active.closest) {
+        const holder = active.closest("shreddit-post, [data-rddtwnd-card]");
+        if (holder) index = posts.indexOf(holder);
+      }
+      if (index >= 0) return index;
+    }
+    const marked = posts.findIndex(
+      (post) => post.classList && post.classList.contains("rddtwnd-focused")
+    );
+    if (marked >= 0) return marked;
+    const height = window.innerHeight || 800;
+    const mid = height / 2;
+    let best = -1;
+    let bestDist = Infinity;
+    posts.forEach((post, index) => {
+      const rect = post.getBoundingClientRect ? post.getBoundingClientRect() : null;
+      if (!rect || rect.height <= 0) return;
+      if (rect.bottom <= 0 || rect.top >= height) return;
+      const dist = Math.abs(rect.top + rect.height / 2 - mid);
+      if (dist < bestDist) {
+        best = index;
+        bestDist = dist;
+      }
+    });
+    return best < 0 ? 0 : best;
+  }
+
+  function focusPost(post) {
+    if (!post) return;
+    for (const node of queryAll(".rddtwnd-focused")) {
+      if (node !== post) node.classList.remove("rddtwnd-focused");
+    }
+    post.classList.add("rddtwnd-focused");
+    try {
+      post.scrollIntoView({ block: "center", behavior: "auto" });
+    } catch (_) {
+      try {
+        post.scrollIntoView();
+      } catch (_) {}
+    }
+  }
+
+  function postHref(post) {
+    if (!post) return null;
+    const link = tryFirst(post, [
+      'a[slot="full-post-link"]',
+      'a[data-testid="post-title"]',
+      'a[href*="/comments/"]',
+    ]);
+    if (link && link.href) return link.href;
+    const permalink = post.getAttribute ? post.getAttribute("permalink") : "";
+    if (permalink) {
+      try {
+        return new URL(permalink, "https://www.reddit.com").href;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function clickPostVote(post, direction) {
+    const selectors =
+      direction === "up"
+        ? [
+            "faceplate-upvote-button button",
+            "shreddit-post-vote button",
+            "button[aria-label*='upvote' i]",
+          ]
+        : [
+            "faceplate-downvote-button button",
+            "button[aria-label*='downvote' i]",
+            "button[aria-label*='down vote' i]",
+          ];
+    const control = tryFirst(post, selectors);
+    if (control) {
+      control.click();
+      return true;
+    }
+    if (direction === "up") {
+      const chrome = state.chrome.get(post);
+      const own = chrome && chrome.actions
+        ? chrome.actions.querySelector('[data-rddtwnd-action="vote"]')
+        : null;
+      if (own) {
+        own.click();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function shareFocusedPost(post) {
+    if (!post) return;
+    const chrome = state.chrome.get(post);
+    const own = chrome && chrome.actions
+      ? chrome.actions.querySelector('[data-rddtwnd-action="share"]')
+      : null;
+    if (own) {
+      own.click();
+      return;
+    }
+    const control = tryFirst(post, [
+      "button[aria-label*='share' i]",
+      "shreddit-share-button button",
+      "faceplate-share-button button",
+    ]);
+    if (control) {
+      control.click();
+      return;
+    }
+    const href = postHref(post);
+    if (href && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(href).catch(() => {});
+    }
+  }
+
+  function sendPageAction(name) {
+    try {
+      const frame = document.createElement("iframe");
+      frame.setAttribute("data-rddtwnd", "action");
+      frame.setAttribute("aria-hidden", "true");
+      frame.tabIndex = -1;
+      frame.style.display = "none";
+      frame.src = "https://action.rddtwnd.invalid/" + name;
+      (document.body || document.documentElement).appendChild(frame);
+      window.setTimeout(() => {
+        try {
+          frame.remove();
+        } catch (_) {}
+      }, 1200);
+    } catch (_) {}
+  }
+
+  function onShortcutKey(event) {
+    const settings = state.settings;
+    if (!settings || !settings.enabled) return;
+    if (event.defaultPrevented) return;
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    if (shortcutTyping(event)) return;
+    if (state.switcher) return;
+    if (state.activePlayer || byId("rddtwnd-media")) return;
+    const raw = event.key || "";
+    const key = raw.length === 1 ? raw.toLowerCase() : raw;
+    const posts = visiblePosts();
+    const current = () => (posts.length ? posts[focusedPostIndex(posts)] : null);
+    if (key === "j" || key === "k") {
+      if (!posts.length) return;
+      event.preventDefault();
+      const index = focusedPostIndex(posts);
+      const step = key === "j" ? 1 : -1;
+      const next = Math.min(posts.length - 1, Math.max(0, index + step));
+      focusPost(posts[next]);
+      return;
+    }
+    if (key === "o" || key === "Enter") {
+      if (key === "Enter") {
+        const active = document.activeElement;
+        const tag = active ? (active.tagName || "").toUpperCase() : "";
+        if (tag === "BUTTON" || tag === "A" || tag === "SUMMARY" || tag === "SELECT") return;
+      }
+      const href = postHref(current());
+      if (!href) return;
+      event.preventDefault();
+      window.location.href = href;
+      return;
+    }
+    if (key === "u" || key === "d") {
+      const post = current();
+      if (!post) return;
+      if (clickPostVote(post, key === "u" ? "up" : "down")) event.preventDefault();
+      return;
+    }
+    if (key === "c") {
+      const href = postHref(current());
+      if (!href) return;
+      event.preventDefault();
+      window.location.href = href;
+      return;
+    }
+    if (key === "s") {
+      const post = current();
+      if (!post) return;
+      event.preventDefault();
+      shareFocusedPost(post);
+      return;
+    }
+    if (key === "p") {
+      event.preventDefault();
+      sendPageAction("portrait");
+      return;
+    }
+    if (key === "r") {
+      event.preventDefault();
+      sendPageAction("recent-first");
+    }
   }
 
   window.__rddtwnd = {

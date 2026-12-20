@@ -10,6 +10,9 @@
 node_modules/
 package-lock.json
 
+# Owner design reference, read only, never committed
+design-reference/
+
 # Local logs and stray OS files
 *.log
 .DS_Store
