@@ -338,7 +338,11 @@ impl SkinSettings {
         take_field(object, "filters", &mut skin.filters);
         take_field(object, "card_buttons", &mut skin.card_buttons);
         take_field(object, "inline_media", &mut skin.inline_media);
-        take_field(object, "favourite_subreddits", &mut skin.favourite_subreddits);
+        take_field(
+            object,
+            "favourite_subreddits",
+            &mut skin.favourite_subreddits,
+        );
         skin
     }
 }
