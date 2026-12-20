@@ -148,6 +148,7 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
     let failed_app = app.clone();
     let download_app = app.clone();
     let downloads_dir = downloads_dir.to_path_buf();
+    let skin_config = app.state::<AppCore>().config_snapshot();
 
     let result = window.with_webview(move |platform| {
         let controller = platform.controller();
@@ -161,6 +162,7 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
 
         log::info!("downloads folder: {}", downloads_dir.display());
         install_click_forwarding(&core);
+        crate::skin::install(&core, &skin_config);
 
         let new_window_handler =
             NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {

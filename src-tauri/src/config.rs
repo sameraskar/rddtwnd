@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -16,6 +17,31 @@ pub const MIN_WINDOW_WIDTH: u32 = 900;
 pub const MIN_WINDOW_HEIGHT: u32 = 600;
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1400;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 900;
+
+/// Skin font scales. One value multiplies the title size, the other the
+/// comment size. The range keeps both readable without breaking the layout.
+pub const MIN_FONT_SCALE: f64 = 0.8;
+pub const MAX_FONT_SCALE: f64 = 1.6;
+pub const DEFAULT_FONT_SCALE: f64 = 1.0;
+
+/// Accent colour used until the user picks another.
+pub const DEFAULT_ACCENT: &str = "#ff4500";
+
+/// Read post ids kept in the config. The oldest are dropped first.
+pub const MAX_READ_POSTS: usize = 500;
+
+/// Longest filter list kept per kind (keywords, subreddits, domains, authors,
+/// flairs).
+pub const MAX_FILTER_ENTRIES: usize = 200;
+
+/// Longest single filter entry or favourite subreddit kept.
+pub const MAX_ENTRY_CHARS: usize = 80;
+
+/// Longest single read post id kept.
+pub const MAX_POST_ID_CHARS: usize = 64;
+
+/// Subreddit memory entries kept before the map stops growing.
+pub const MAX_SUBREDDIT_PREFS: usize = 200;
 
 /// Everything RddtWnd remembers between runs. Written as one hand editable JSON file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +70,10 @@ pub struct Config {
     pub dismissed_version: Option<String>,
     /// UTC timestamp of that Later answer.
     pub dismissed_at: Option<String>,
+    /// The Relay and Boost inspired skin and everything it draws.
+    pub skin: SkinSettings,
+    /// Post ids already read, newest last. Capped at `MAX_READ_POSTS`.
+    pub read_post_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,7 +114,383 @@ impl Default for Config {
             last_update_failure: None,
             dismissed_version: None,
             dismissed_at: None,
+            skin: SkinSettings::default(),
+            read_post_ids: Vec::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Light,
+    #[default]
+    Night,
+    Oled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewType {
+    List,
+    SmallCard,
+    LargeCardFixed,
+    LargeCardFull,
+    Gallery,
+    #[default]
+    Cards2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbnailSide {
+    Left,
+    #[default]
+    Right,
+}
+
+/// Feed order. `New` is recent first and the default the owner asked for.
+/// `Stock` leaves Reddit's own sort alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedSort {
+    #[default]
+    New,
+    Stock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaOpen {
+    #[default]
+    InApp,
+    Browser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardButton {
+    Vote,
+    Comments,
+    Share,
+    Save,
+    MarkRead,
+    Overflow,
+}
+
+/// The buttons a card shows, in the order the action row draws them.
+pub const ALL_CARD_BUTTONS: [CardButton; 6] = [
+    CardButton::Vote,
+    CardButton::Comments,
+    CardButton::Share,
+    CardButton::Save,
+    CardButton::MarkRead,
+    CardButton::Overflow,
+];
+
+impl CardButton {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CardButton::Vote => "vote",
+            CardButton::Comments => "comments",
+            CardButton::Share => "share",
+            CardButton::Save => "save",
+            CardButton::MarkRead => "mark_read",
+            CardButton::Overflow => "overflow",
+        }
+    }
+}
+
+/// Per subreddit memory: the view and sort the user last chose there. A missing
+/// value falls back to the global setting.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubredditMemory {
+    pub view: Option<ViewType>,
+    pub sort: Option<FeedSort>,
+}
+
+/// Posts hidden from the feed when a field matches. Matching is done by the
+/// skin: subreddit and author names match whole (case-insensitive, an optional
+/// `r/` or `u/` prefix is ignored), domains match the host or its subdomains,
+/// keywords and flairs match a case-insensitive substring of the title or the
+/// flair text.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filters {
+    pub keywords: Vec<String>,
+    pub subreddits: Vec<String>,
+    pub domains: Vec<String>,
+    pub authors: Vec<String>,
+    pub flairs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InlineMedia {
+    pub images: MediaOpen,
+    pub gifs: MediaOpen,
+    pub videos: MediaOpen,
+    pub youtube: MediaOpen,
+}
+
+impl Default for InlineMedia {
+    fn default() -> Self {
+        Self {
+            images: MediaOpen::InApp,
+            gifs: MediaOpen::InApp,
+            videos: MediaOpen::InApp,
+            youtube: MediaOpen::InApp,
+        }
+    }
+}
+
+/// Everything the skin draws. One JSON object is pushed to the page at start
+/// and on every change, so the page and the config never drift apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkinSettings {
+    /// Off returns reddit.com to its stock appearance.
+    pub enabled: bool,
+    pub theme: Theme,
+    /// Hex colour `#rrggbb`. Anything else falls back to `DEFAULT_ACCENT`.
+    pub accent: String,
+    pub title_scale: f64,
+    pub comment_scale: f64,
+    pub view: ViewType,
+    pub thumbnail_side: ThumbnailSide,
+    pub left_handed: bool,
+    pub feed_sort: FeedSort,
+    /// Keyed by lower-case subreddit name without the `r/` prefix.
+    pub subreddit_prefs: BTreeMap<String, SubredditMemory>,
+    pub autoplay_videos: bool,
+    pub autoplay_gifs: bool,
+    pub mute_autoplay: bool,
+    pub hide_read_posts: bool,
+    pub nsfw_blur: bool,
+    pub hide_recommended: bool,
+    pub filters: Filters,
+    pub card_buttons: Vec<CardButton>,
+    pub inline_media: InlineMedia,
+    /// Subreddits pinned at the top of the quick switcher.
+    pub favourite_subreddits: Vec<String>,
+}
+
+impl Default for SkinSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            theme: Theme::Night,
+            accent: DEFAULT_ACCENT.to_string(),
+            title_scale: DEFAULT_FONT_SCALE,
+            comment_scale: DEFAULT_FONT_SCALE,
+            view: ViewType::Cards2,
+            thumbnail_side: ThumbnailSide::Right,
+            left_handed: false,
+            feed_sort: FeedSort::New,
+            subreddit_prefs: BTreeMap::new(),
+            autoplay_videos: false,
+            autoplay_gifs: false,
+            mute_autoplay: true,
+            hide_read_posts: false,
+            nsfw_blur: true,
+            hide_recommended: true,
+            filters: Filters::default(),
+            card_buttons: ALL_CARD_BUTTONS.to_vec(),
+            inline_media: InlineMedia::default(),
+            favourite_subreddits: Vec::new(),
+        }
+    }
+}
+
+/// A usable scale or the default. Clamping alone would keep a NaN a NaN.
+fn clean_scale(value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE)
+    } else {
+        DEFAULT_FONT_SCALE
+    }
+}
+
+/// Trims, drops empties, truncates long entries and removes case-insensitive
+/// duplicates while keeping the first spelling.
+pub fn clean_entries(entries: &[String], limit: usize) -> Vec<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let truncated: String = trimmed.chars().take(MAX_ENTRY_CHARS).collect();
+        let key = truncated.to_lowercase();
+        if cleaned.iter().any(|seen| seen.to_lowercase() == key) {
+            continue;
+        }
+        cleaned.push(truncated);
+        if cleaned.len() >= limit {
+            break;
+        }
+    }
+    cleaned
+}
+
+/// Normalises a subreddit key: lower case, no `r/` prefix, no slashes or
+/// spaces. Returns `None` for an empty result.
+pub fn subreddit_key(name: &str) -> Option<String> {
+    let lower = name.trim().to_lowercase();
+    let trimmed = lower.trim();
+    let bare = trimmed.strip_prefix("r/").unwrap_or(trimmed).trim();
+    if bare.is_empty() {
+        return None;
+    }
+    let cleaned: String = bare
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != '/')
+        .take(MAX_ENTRY_CHARS)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// True for `#` plus six hex digits.
+pub fn is_accent(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7
+        && bytes[0] == b'#'
+        && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
+}
+
+impl Filters {
+    pub fn sanitize(&mut self) {
+        self.keywords = clean_entries(&self.keywords, MAX_FILTER_ENTRIES);
+        self.subreddits = clean_subreddits(&self.subreddits);
+        let domains: Vec<String> = self
+            .domains
+            .iter()
+            .map(|domain| clean_domain(domain.trim()))
+            .collect();
+        self.domains = clean_entries(&domains, MAX_FILTER_ENTRIES);
+        self.authors = clean_authors(&self.authors);
+        self.flairs = clean_entries(&self.flairs, MAX_FILTER_ENTRIES);
+    }
+}
+
+/// A filter domain in the one spelling the skin compares against: lower case,
+/// no leading wildcard or dot.
+fn clean_domain(entry: &str) -> String {
+    entry.trim_start_matches('*').trim_start_matches('.').to_lowercase()
+}
+
+fn clean_subreddits(entries: &[String]) -> Vec<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for entry in entries {
+        if let Some(key) = subreddit_key(entry) {
+            if !cleaned.contains(&key) {
+                cleaned.push(key);
+                if cleaned.len() >= MAX_FILTER_ENTRIES {
+                    break;
+                }
+            }
+        }
+    }
+    cleaned
+}
+
+fn clean_authors(entries: &[String]) -> Vec<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        let bare = lower.strip_prefix("u/").unwrap_or(&lower).trim();
+        let truncated: String = bare.chars().take(MAX_ENTRY_CHARS).collect();
+        if truncated.is_empty() || cleaned.contains(&truncated) {
+            continue;
+        }
+        cleaned.push(truncated);
+        if cleaned.len() >= MAX_FILTER_ENTRIES {
+            break;
+        }
+    }
+    cleaned
+}
+
+impl SkinSettings {
+    pub fn sanitize(&mut self) {
+        if !is_accent(&self.accent) {
+            self.accent = DEFAULT_ACCENT.to_string();
+        }
+        self.title_scale = clean_scale(self.title_scale);
+        self.comment_scale = clean_scale(self.comment_scale);
+        self.filters.sanitize();
+        let mut buttons: Vec<CardButton> = Vec::new();
+        for button in &self.card_buttons {
+            if !buttons.contains(button) {
+                buttons.push(*button);
+            }
+        }
+        self.card_buttons = buttons;
+        self.favourite_subreddits = clean_subreddits(&self.favourite_subreddits);
+        let mut prefs: BTreeMap<String, SubredditMemory> = BTreeMap::new();
+        for (name, memory) in &self.subreddit_prefs {
+            if let Some(key) = subreddit_key(name) {
+                if prefs.len() < MAX_SUBREDDIT_PREFS {
+                    prefs.insert(key, memory.clone());
+                }
+            }
+        }
+        self.subreddit_prefs = prefs;
+    }
+
+    /// The view to draw a subreddit's feed in: the remembered one, or the
+    /// global setting.
+    pub fn view_for(&self, subreddit: &str) -> ViewType {
+        subreddit_key(subreddit)
+            .and_then(|key| self.subreddit_prefs.get(&key))
+            .and_then(|memory| memory.view)
+            .unwrap_or(self.view)
+    }
+
+    /// The sort remembered for a subreddit, or the global feed sort.
+    pub fn sort_for(&self, subreddit: &str) -> FeedSort {
+        subreddit_key(subreddit)
+            .and_then(|key| self.subreddit_prefs.get(&key))
+            .and_then(|memory| memory.sort)
+            .unwrap_or(self.feed_sort)
+    }
+
+    /// Makes room for one more subreddit key when the map is full. The
+    /// alphabetically last entry is dropped.
+    fn reserve_subreddit_key(&mut self, key: &str) {
+        let full = self.subreddit_prefs.len() >= MAX_SUBREDDIT_PREFS;
+        if full && !self.subreddit_prefs.contains_key(key) {
+            if let Some(last) = self.subreddit_prefs.keys().next_back().cloned() {
+                self.subreddit_prefs.remove(&last);
+            }
+        }
+    }
+
+    /// Remembers a view for a subreddit. The map never grows past
+    /// `MAX_SUBREDDIT_PREFS`.
+    pub fn remember_view(&mut self, subreddit: &str, view: ViewType) {
+        let Some(key) = subreddit_key(subreddit) else {
+            return;
+        };
+        self.reserve_subreddit_key(&key);
+        self.subreddit_prefs.entry(key).or_default().view = Some(view);
+    }
+
+    pub fn remember_sort(&mut self, subreddit: &str, sort: FeedSort) {
+        let Some(key) = subreddit_key(subreddit) else {
+            return;
+        };
+        self.reserve_subreddit_key(&key);
+        self.subreddit_prefs.entry(key).or_default().sort = Some(sort);
     }
 }
 
@@ -104,7 +510,57 @@ impl Config {
         } else {
             DEFAULT_ZOOM_FACTOR
         };
+        self.skin.sanitize();
+        self.read_post_ids = clean_post_ids(&self.read_post_ids);
     }
+
+    /// Adds read post ids, newest at the end, and drops the oldest when the
+    /// list is over `MAX_READ_POSTS`.
+    pub fn remember_read(&mut self, ids: &[String]) {
+        for id in ids {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key: String = trimmed.chars().take(MAX_POST_ID_CHARS).collect();
+            self.read_post_ids.retain(|seen| seen != &key);
+            self.read_post_ids.push(key);
+        }
+        let overflow = self.read_post_ids.len().saturating_sub(MAX_READ_POSTS);
+        if overflow > 0 {
+            self.read_post_ids.drain(0..overflow);
+        }
+    }
+
+    pub fn is_read(&self, id: &str) -> bool {
+        self.read_post_ids.iter().any(|seen| seen == id)
+    }
+
+    pub fn forget_read(&mut self) {
+        self.read_post_ids.clear();
+    }
+
+    pub fn mark_unread(&mut self, id: &str) {
+        self.read_post_ids.retain(|seen| seen != id);
+    }
+}
+
+fn clean_post_ids(ids: &[String]) -> Vec<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for id in ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key: String = trimmed.chars().take(MAX_POST_ID_CHARS).collect();
+        cleaned.retain(|seen| seen != &key);
+        cleaned.push(key);
+    }
+    let overflow = cleaned.len().saturating_sub(MAX_READ_POSTS);
+    if overflow > 0 {
+        cleaned.drain(0..overflow);
+    }
+    cleaned
 }
 
 /// Reads the config file. Missing or unreadable file, and any parse error, both
@@ -206,6 +662,37 @@ mod tests {
     }
 
     #[test]
+    fn skin_defaults_match_the_owner_setup() {
+        let skin = Config::default().skin;
+        assert!(skin.enabled);
+        assert_eq!(skin.theme, Theme::Night);
+        assert_eq!(skin.accent, DEFAULT_ACCENT);
+        assert_eq!(skin.title_scale, 1.0);
+        assert_eq!(skin.comment_scale, 1.0);
+        assert_eq!(skin.view, ViewType::Cards2);
+        assert_eq!(skin.thumbnail_side, ThumbnailSide::Right);
+        assert!(!skin.left_handed);
+        assert_eq!(skin.feed_sort, FeedSort::New);
+        assert!(!skin.autoplay_videos);
+        assert!(!skin.autoplay_gifs);
+        assert!(skin.mute_autoplay);
+        assert!(!skin.hide_read_posts);
+        assert!(skin.nsfw_blur);
+        assert!(skin.hide_recommended);
+        assert_eq!(skin.card_buttons, ALL_CARD_BUTTONS.to_vec());
+        assert_eq!(skin.inline_media.images, MediaOpen::InApp);
+        assert_eq!(skin.inline_media.youtube, MediaOpen::InApp);
+        assert!(skin.favourite_subreddits.is_empty());
+        assert!(skin.subreddit_prefs.is_empty());
+        assert!(skin.filters.keywords.is_empty());
+        assert!(skin.filters.subreddits.is_empty());
+        assert!(skin.filters.domains.is_empty());
+        assert!(skin.filters.authors.is_empty());
+        assert!(skin.filters.flairs.is_empty());
+        assert!(Config::default().read_post_ids.is_empty());
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
         let path = temp_config_path("missing");
         assert_eq!(load(&path), Config::default());
@@ -235,6 +722,7 @@ mod tests {
             "a config file written before the option existed must keep the dialog on"
         );
         assert_eq!(config.window.width, 1400);
+        assert_eq!(config.skin, SkinSettings::default());
     }
 
     #[test]
@@ -328,5 +816,194 @@ mod tests {
         };
         save(&path, &config).expect("save config");
         assert_eq!(load(&path), config);
+    }
+
+    #[test]
+    fn skin_survives_a_save_and_load() {
+        let path = temp_config_path("skin-round-trip");
+        let mut config = Config::default();
+        config.skin.theme = Theme::Oled;
+        config.skin.view = ViewType::Gallery;
+        config.skin.accent = "#1abc9c".to_string();
+        config.skin.title_scale = 1.2;
+        config.skin.thumbnail_side = ThumbnailSide::Left;
+        config.skin.left_handed = true;
+        config.skin.autoplay_videos = true;
+        config.skin.filters.keywords.push("megathread".to_string());
+        config.skin.favourite_subreddits.push("rust".to_string());
+        config.skin.remember_view("Rust", ViewType::SmallCard);
+        config.skin.remember_sort("rust", FeedSort::Stock);
+        config.remember_read(&["t3_abc".to_string()]);
+        save(&path, &config).expect("save skin config");
+        let loaded = load(&path);
+        assert_eq!(loaded, config);
+        assert_eq!(loaded.skin.view_for("r/RUST"), ViewType::SmallCard);
+        assert_eq!(loaded.skin.sort_for("rust"), FeedSort::Stock);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn a_skin_block_written_by_hand_is_sanitized_not_reset() {
+        let path = temp_config_path("skin-sanitize");
+        fs::write(
+            &path,
+            r##"{
+              "skin": {
+                "enabled": true,
+                "theme": "light",
+                "accent": "orange",
+                "title_scale": 9,
+                "comment_scale": 0,
+                "view": "list",
+                "thumbnail_side": "left",
+                "card_buttons": ["vote", "vote", "mark_read"],
+                "filters": {
+                  "keywords": ["  spoiler ", "", "SPOILER"],
+                  "subreddits": ["r/Rust", "rust", "  ", "r/"],
+                  "domains": ["*.Example.COM", "example.com"],
+                  "authors": ["u/Alice", "alice"],
+                  "flairs": ["News", "news"]
+                },
+                "favourite_subreddits": ["r/rust", "RUST", "r/"]
+              }
+            }"##,
+        )
+        .expect("write skin file");
+        let skin = load(&path).skin;
+        assert!(skin.enabled);
+        assert_eq!(skin.theme, Theme::Light);
+        assert_eq!(skin.accent, DEFAULT_ACCENT);
+        assert_eq!(skin.title_scale, MAX_FONT_SCALE);
+        assert_eq!(skin.comment_scale, DEFAULT_FONT_SCALE);
+        assert_eq!(skin.view, ViewType::List);
+        assert_eq!(skin.thumbnail_side, ThumbnailSide::Left);
+        assert_eq!(skin.card_buttons, vec![CardButton::Vote, CardButton::MarkRead]);
+        assert_eq!(skin.filters.keywords, vec!["spoiler"]);
+        assert_eq!(skin.filters.subreddits, vec!["rust"]);
+        assert_eq!(skin.filters.domains, vec!["example.com"]);
+        assert_eq!(skin.filters.authors, vec!["alice"]);
+        assert_eq!(skin.filters.flairs, vec!["News"]);
+        assert_eq!(skin.favourite_subreddits, vec!["rust"]);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn a_corrupt_skin_value_falls_back_to_the_default_for_that_field() {
+        let path = temp_config_path("skin-fallback");
+        fs::write(
+            &path,
+            r#"{"skin": {"enabled": false, "view": "bird", "theme": "light"}}"#,
+        )
+        .expect("write bad skin value");
+        let config = load(&path);
+        assert!(!config.skin.enabled, "a valid field next to a bad one survives");
+        assert_eq!(config.skin.view, ViewType::Cards2);
+        assert_eq!(config.skin.theme, Theme::Light);
+    }
+
+    #[test]
+    fn font_scales_are_clamped_and_survive_nan() {
+        assert_eq!(clean_scale(0.1), MIN_FONT_SCALE);
+        assert_eq!(clean_scale(5.0), MAX_FONT_SCALE);
+        assert_eq!(clean_scale(1.25), 1.25);
+        assert_eq!(clean_scale(f64::NAN), DEFAULT_FONT_SCALE);
+        assert_eq!(clean_scale(-1.0), DEFAULT_FONT_SCALE);
+    }
+
+    #[test]
+    fn accent_accepts_only_six_hex_digits() {
+        assert!(is_accent("#ff4500"));
+        assert!(is_accent("#AABBCC"));
+        assert!(!is_accent("ff4500"));
+        assert!(!is_accent("#ff450"));
+        assert!(!is_accent("#ff4500ff"));
+        assert!(!is_accent("#gggggg"));
+        assert!(!is_accent(""));
+    }
+
+    #[test]
+    fn read_state_is_capped_newest_last_and_oldest_dropped() {
+        let mut config = Config::default();
+        let ids: Vec<String> = (0..MAX_READ_POSTS + 5)
+            .map(|index| format!("t3_{index}"))
+            .collect();
+        config.remember_read(&ids);
+        assert_eq!(config.read_post_ids.len(), MAX_READ_POSTS);
+        assert_eq!(config.read_post_ids[0], "t3_5");
+        assert_eq!(
+            config.read_post_ids[MAX_READ_POSTS - 1],
+            format!("t3_{}", MAX_READ_POSTS + 4)
+        );
+        assert!(config.is_read("t3_5"));
+        assert!(!config.is_read("t3_0"));
+        config.remember_read(&["t3_5".to_string(), "  ".to_string()]);
+        assert_eq!(config.read_post_ids.len(), MAX_READ_POSTS);
+        assert_eq!(
+            config.read_post_ids[MAX_READ_POSTS - 1],
+            "t3_5",
+            "re-reading an old id moves it to the newest position without duplicating it"
+        );
+        config.mark_unread("t3_5");
+        assert!(!config.is_read("t3_5"));
+        config.forget_read();
+        assert!(config.read_post_ids.is_empty());
+    }
+
+    #[test]
+    fn read_ids_loaded_from_file_are_cleaned_and_capped() {
+        let path = temp_config_path("read-clean");
+        let ids: Vec<String> = (0..MAX_READ_POSTS + 3)
+            .map(|index| format!("\"t3_{index}\""))
+            .collect();
+        fs::write(
+            &path,
+            format!(r#"{{"read_post_ids": [{}]}}"#, ids.join(", ")),
+        )
+        .expect("write read ids");
+        let config = load(&path);
+        assert_eq!(config.read_post_ids.len(), MAX_READ_POSTS);
+        assert_eq!(config.read_post_ids[0], "t3_3");
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn subreddit_memory_falls_back_to_the_global_setting() {
+        let mut skin = SkinSettings {
+            view: ViewType::Gallery,
+            ..SkinSettings::default()
+        };
+        assert_eq!(skin.view_for("rust"), ViewType::Gallery);
+        assert_eq!(skin.sort_for("rust"), FeedSort::New);
+        skin.remember_view("r/Rust", ViewType::List);
+        skin.remember_sort("Rust", FeedSort::Stock);
+        assert_eq!(skin.view_for("RUST"), ViewType::List);
+        assert_eq!(skin.sort_for("r/rust"), FeedSort::Stock);
+        assert_eq!(skin.view_for("golang"), ViewType::Gallery);
+        assert!(subreddit_key("r/").is_none());
+        assert_eq!(subreddit_key(" R/Rust "), Some("rust".to_string()));
+    }
+
+    #[test]
+    fn subreddit_memory_map_is_capped() {
+        let mut skin = SkinSettings::default();
+        for index in 0..MAX_SUBREDDIT_PREFS + 20 {
+            skin.remember_view(&format!("sub{index:03}"), ViewType::SmallCard);
+        }
+        assert_eq!(skin.subreddit_prefs.len(), MAX_SUBREDDIT_PREFS);
+    }
+
+    #[test]
+    fn filter_lists_are_capped() {
+        let keywords: Vec<String> = (0..MAX_FILTER_ENTRIES + 10)
+            .map(|index| format!("word{index}"))
+            .collect();
+        let cleaned = clean_entries(&keywords, MAX_FILTER_ENTRIES);
+        assert_eq!(cleaned.len(), MAX_FILTER_ENTRIES);
+        assert_eq!(cleaned[0], "word0");
+        let long = "x".repeat(MAX_ENTRY_CHARS + 30);
+        assert_eq!(
+            clean_entries(&[long], MAX_FILTER_ENTRIES)[0].chars().count(),
+            MAX_ENTRY_CHARS
+        );
     }
 }

@@ -382,9 +382,13 @@ pub fn quit(app: &AppHandle) {
 /// Changes and writes the config as one locked step.
 pub fn change_config(app: &AppHandle, change: impl FnOnce(&mut Config)) {
     let core = app.state::<AppCore>();
+    let previous_skin = core.config_snapshot().skin;
     let (_, saved) = core.update_config(change);
     if let Err(error) = saved {
         log::warn!("could not save the config: {error}");
+    }
+    if core.config_snapshot().skin != previous_skin {
+        crate::skin::push(app);
     }
 }
 

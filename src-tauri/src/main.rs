@@ -11,6 +11,7 @@ mod notify;
 mod permissions;
 mod report;
 mod screenshot;
+mod skin;
 mod state;
 mod tray;
 mod updater;
