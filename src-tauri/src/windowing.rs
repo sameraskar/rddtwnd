@@ -191,7 +191,7 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<()> {
         // Tauri's own drag and drop handler has to be off for HTML5 file drops.
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
-            if navigation::is_allowed(url) {
+            if navigation::is_permitted(url) {
                 return true;
             }
             // A blocked navigation is only a log line. Opening the target in the

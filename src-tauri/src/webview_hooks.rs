@@ -37,8 +37,9 @@ use crate::downloads::{
     clean_file_name, file_name_from_url, live_target, name_from_content_disposition, release,
     suggested_name,
 };
-use crate::navigation::{is_allowed, log_label, origin_label};
+use crate::navigation::{is_allowed, is_permitted, log_label, origin_label};
 use crate::notify;
+use crate::recent::{LoopGuard, Verdict};
 use crate::state::{AppCore, WINDOW_LABEL};
 use crate::tray;
 
@@ -52,6 +53,9 @@ const DOWNLOAD_NOTICE: Duration = Duration::from_secs(8);
 /// Set while the offline page is showing, so a second failed load does not send
 /// the window back to it again and again.
 static OFFLINE_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Remembers the last Recent first rewrite so a loop with Reddit is cut short.
+static RECENT_GUARD: Mutex<LoopGuard> = Mutex::new(LoopGuard::new());
 
 /// The one narrow exception to the no-injection rule, kept from the forked
 /// shell: reddit.com swallows some clicks before WebView2 sees a navigation, so
@@ -183,7 +187,7 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                     Ok(url) => log::info!(
                         "navigation start {} allowed={} redirected={} user={}",
                         log_label(&url),
-                        is_allowed(&url),
+                        is_permitted(&url),
                         redirected.as_bool(),
                         user_initiated.as_bool()
                     ),
@@ -212,6 +216,20 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                 let Some(mapped) = candidate else {
                     return Ok(());
                 };
+                let verdict = match RECENT_GUARD.lock() {
+                    Ok(mut guard) => {
+                        guard.check(&uri, &mapped, redirected.as_bool(), Instant::now())
+                    }
+                    Err(_) => Verdict::Stock,
+                };
+                match verdict {
+                    Verdict::Rewrite => {}
+                    Verdict::Tripped => {
+                        log::warn!("recent first loop guard tripped, allowing stock");
+                        return Ok(());
+                    }
+                    Verdict::Stock => return Ok(()),
+                }
                 if let (Ok(from), Ok(to)) = (uri.parse::<Url>(), mapped.parse::<Url>()) {
                     log::info!(
                         "recent first rewrote {} to {}",

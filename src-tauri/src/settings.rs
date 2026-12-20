@@ -285,6 +285,40 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_capability_is_exactly_what_was_reviewed() {
+        let capability = json(include_str!("../capabilities/settings.json"));
+        let mut keys: Vec<&str> = capability
+            .as_object()
+            .expect("a capability object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["$schema", "description", "identifier", "permissions", "windows"]
+        );
+    }
+
+    #[test]
+    fn no_capability_lets_a_remote_origin_call_the_app() {
+        // The reddit.com page is a remote origin. A capability reaches it only
+        // through a `remote` entry, so none may exist in any capability file.
+        for text in [
+            include_str!("../capabilities/settings.json"),
+            include_str!("../capabilities/default.json"),
+        ] {
+            let capability = json(text);
+            assert!(capability.get("remote").is_none());
+            assert!(!text.contains("\"urls\""));
+        }
+        let config = json(include_str!("../tauri.conf.json"));
+        let security = &config["app"]["security"];
+        assert!(security.get("dangerousRemoteDomainIpcAccess").is_none());
+        assert_eq!(config["app"]["withGlobalTauri"], false);
+    }
+
+    #[test]
     fn the_config_enables_the_settings_capability_and_the_page_gets_none() {
         let config = json(include_str!("../tauri.conf.json"));
         let enabled = config["app"]["security"]["capabilities"]

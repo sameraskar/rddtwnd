@@ -6,6 +6,8 @@
 //! in-app History API navigation; this copy drives the WebView2 navigation
 //! hook, which catches full page navigations before the page loads.
 
+use std::time::{Duration, Instant};
+
 use tauri::Url;
 
 /// Hosts that serve the Reddit web app. Login and account subdomains are left
@@ -153,12 +155,139 @@ pub fn recent_url_with_sort(
     }
 }
 
+/// The same rewrite twice inside this window is a loop.
+pub const LOOP_WINDOW: Duration = Duration::from_secs(10);
+/// After the guard trips, rewriting stays off for this long.
+pub const SUSPENSION: Duration = Duration::from_secs(60);
+
+#[derive(Debug)]
+struct Sent {
+    from: String,
+    to: String,
+    at: Instant,
+}
+
+/// What the guard decided for one candidate rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Send the rewritten URL.
+    Rewrite,
+    /// Rewriting is suspended after a trip: let the stock URL load.
+    Stock,
+    /// This candidate is the one that tripped the guard: let the stock URL load.
+    Tripped,
+}
+
+/// Stops Recent first from fighting Reddit. A logged out visitor to `/new/` is
+/// sent back to `/`, which Recent first rewrites to `/new/` again, and the
+/// loop ended in HTTP 429. The guard refuses a rewrite that repeats the same
+/// from and to pair inside `LOOP_WINDOW`, and a rewrite into the target it just
+/// sent when Reddit redirected the navigation. A trip suspends rewriting for
+/// `SUSPENSION`. A stock feed is better than a 429.
+#[derive(Debug, Default)]
+pub struct LoopGuard {
+    last: Option<Sent>,
+    suspended_until: Option<Instant>,
+}
+
+impl LoopGuard {
+    pub const fn new() -> Self {
+        Self {
+            last: None,
+            suspended_until: None,
+        }
+    }
+
+    /// Decides one rewrite of `from` into `to`. `redirected` is true when the
+    /// navigation is a server redirect, not a click or an address.
+    pub fn check(&mut self, from: &str, to: &str, redirected: bool, now: Instant) -> Verdict {
+        if let Some(until) = self.suspended_until {
+            if now < until {
+                return Verdict::Stock;
+            }
+            self.suspended_until = None;
+        }
+        if let Some(sent) = &self.last {
+            let recent = now
+                .checked_duration_since(sent.at)
+                .is_some_and(|elapsed| elapsed < LOOP_WINDOW);
+            let same_pair = sent.from == from && sent.to == to;
+            let bounced_back = redirected && sent.to == to;
+            if recent && (same_pair || bounced_back) {
+                self.last = None;
+                self.suspended_until = Some(now + SUSPENSION);
+                return Verdict::Tripped;
+            }
+        }
+        self.last = Some(Sent {
+            from: from.to_string(),
+            to: to.to_string(),
+            at: now,
+        });
+        Verdict::Rewrite
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn map(input: &str) -> Option<String> {
         recent_url(input, true)
+    }
+
+    const HOME: &str = "https://www.reddit.com/";
+    const NEW: &str = "https://www.reddit.com/new/";
+
+    #[test]
+    fn the_second_identical_rewrite_inside_the_window_trips_the_guard() {
+        let mut guard = LoopGuard::new();
+        let start = Instant::now();
+        assert_eq!(guard.check(HOME, NEW, false, start), Verdict::Rewrite);
+        let soon = start + Duration::from_secs(1);
+        assert_eq!(guard.check(HOME, NEW, false, soon), Verdict::Tripped);
+    }
+
+    #[test]
+    fn a_tripped_guard_keeps_the_stock_url_until_the_suspension_ends() {
+        let mut guard = LoopGuard::new();
+        let start = Instant::now();
+        guard.check(HOME, NEW, false, start);
+        guard.check(HOME, NEW, false, start + Duration::from_secs(1));
+        let during = start + Duration::from_secs(30);
+        assert_eq!(guard.check(HOME, NEW, false, during), Verdict::Stock);
+        let after = start + Duration::from_secs(1) + SUSPENSION;
+        assert_eq!(guard.check(HOME, NEW, false, after), Verdict::Rewrite);
+    }
+
+    #[test]
+    fn the_same_rewrite_is_allowed_again_after_the_window() {
+        let mut guard = LoopGuard::new();
+        let start = Instant::now();
+        assert_eq!(guard.check(HOME, NEW, false, start), Verdict::Rewrite);
+        let later = start + LOOP_WINDOW + Duration::from_secs(1);
+        assert_eq!(guard.check(HOME, NEW, false, later), Verdict::Rewrite);
+    }
+
+    #[test]
+    fn reddit_redirecting_away_from_the_target_we_sent_trips_the_guard() {
+        let mut guard = LoopGuard::new();
+        let start = Instant::now();
+        let other = "https://www.reddit.com/?utm_source=x";
+        assert_eq!(guard.check(HOME, NEW, false, start), Verdict::Rewrite);
+        let soon = start + Duration::from_secs(1);
+        assert_eq!(guard.check(other, NEW, true, soon), Verdict::Tripped);
+    }
+
+    #[test]
+    fn a_redirect_that_does_not_return_to_our_target_is_rewritten() {
+        let mut guard = LoopGuard::new();
+        let start = Instant::now();
+        guard.check(HOME, NEW, false, start);
+        let soon = start + Duration::from_secs(1);
+        let sub = "https://www.reddit.com/r/rust/";
+        let sub_new = "https://www.reddit.com/r/rust/new/";
+        assert_eq!(guard.check(sub, sub_new, true, soon), Verdict::Rewrite);
     }
 
     #[test]

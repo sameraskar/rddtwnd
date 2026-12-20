@@ -148,7 +148,6 @@
     listenersAttached: false,
     activePlayer: null,
     recentHooks: null,
-    recentRedirect: null,
     onRouteChange: null,
     internalNav: false,
     needsSortRefresh: null,
@@ -2686,9 +2685,11 @@ shreddit-post:has(+ .rddtwnd-actions),
     return null;
   }
 
-  // Navigation hooks run while the skin is on: they apply per-subreddit view
-  // and sort on every SPA route change, and rewrite feed URLs for recent first
-  // unless that subreddit remembers Stock.
+  // Route hooks run while the skin is on: they apply per-subreddit view and
+  // sort on every SPA route change. They never redirect. The Recent first URL
+  // rewrite happens in one place only, the shell's navigation handler in
+  // webview_hooks.rs, which sees server redirects and carries the loop guard.
+  // A second rewrite here fought Reddit's own redirect and ended in HTTP 429.
   function installRecentHooks(settings) {
     const loc = window.location;
     if (!settings || !settings.enabled) {
@@ -2698,74 +2699,32 @@ shreddit-post:has(+ .rddtwnd-actions),
     if (!loc || !window.history) return;
     if (typeof window.history.pushState !== "function") return;
     state.onRouteChange = applyRoute;
-    const redirect = (href) => {
-      const current = state.settings;
-      if (!current) return false;
-      let absolute;
-      try {
-        absolute = new URL(href, loc.href).href;
-      } catch (_) {
-        return false;
-      }
-      const sort = prefSortForUrl(current, absolute);
-      if (sort === "stock") return false;
-      if (sort !== "new" && current.recent_first === false) return false;
-      const mapped = recentTarget(absolute, true);
-      if (!mapped) return false;
-      try {
-        loc.replace(mapped);
-      } catch (_) {}
-      return true;
+    if (state.recentHooks) return;
+    const hooks = {
+      push: window.history.pushState,
+      replace: window.history.replaceState,
+      onPop: null,
     };
-    state.recentRedirect = redirect;
-    if (!state.recentHooks) {
-      const hooks = {
-        push: window.history.pushState,
-        replace: window.history.replaceState,
-        onPop: null,
-      };
-      window.history.pushState = function (data, unused, url) {
-        if (!state.internalNav && url !== undefined && url !== null && state.recentRedirect) {
-          if (state.recentRedirect(String(url))) return undefined;
-        }
-        const result = hooks.push.apply(this, arguments);
-        if (!state.internalNav && state.onRouteChange) state.onRouteChange();
-        return result;
-      };
-      window.history.replaceState = function (data, unused, url) {
-        if (!state.internalNav && url !== undefined && url !== null && state.recentRedirect) {
-          if (state.recentRedirect(String(url))) return undefined;
-        }
-        const result = hooks.replace.apply(this, arguments);
-        if (!state.internalNav && state.onRouteChange) state.onRouteChange();
-        return result;
-      };
-      hooks.onPop = () => {
-        if (state.recentRedirect && state.recentRedirect(loc.href)) return;
-        if (!state.internalNav && state.onRouteChange) state.onRouteChange();
-      };
-      try {
-        window.addEventListener("popstate", hooks.onPop);
-      } catch (_) {}
-      state.recentHooks = hooks;
-    }
-    let here = null;
+    window.history.pushState = function () {
+      const result = hooks.push.apply(this, arguments);
+      if (!state.internalNav && state.onRouteChange) state.onRouteChange();
+      return result;
+    };
+    window.history.replaceState = function () {
+      const result = hooks.replace.apply(this, arguments);
+      if (!state.internalNav && state.onRouteChange) state.onRouteChange();
+      return result;
+    };
+    hooks.onPop = () => {
+      if (!state.internalNav && state.onRouteChange) state.onRouteChange();
+    };
     try {
-      here = recentTarget(loc.href, true);
+      window.addEventListener("popstate", hooks.onPop);
     } catch (_) {}
-    if (here) {
-      const sort = prefSortForUrl(state.settings, loc.href);
-      const allowed = sort === "new" || (sort !== "stock" && settings.recent_first !== false);
-      if (allowed) {
-        try {
-          loc.replace(here);
-        } catch (_) {}
-      }
-    }
+    state.recentHooks = hooks;
   }
 
   function removeRecentHooks() {
-    state.recentRedirect = null;
     state.onRouteChange = null;
     const hooks = state.recentHooks;
     if (!hooks) return;

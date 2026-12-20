@@ -33,6 +33,26 @@ pub fn is_allowed(url: &Url) -> bool {
 /// asset protocol on Windows, which is http rather than https by default.
 pub const OFFLINE_PAGE: &str = "http://tauri.localhost/offline.html";
 
+/// True for our own offline page and nothing else on `tauri.localhost`. The
+/// window may load it even though the host is not on the reddit allowlist, so
+/// the offline swap is not blocked by our own navigation handler. It is not
+/// part of `ALLOWED_HOSTS`, so links on a reddit page to that host still go to
+/// the browser.
+pub fn is_offline_page(url: &Url) -> bool {
+    let Ok(page) = OFFLINE_PAGE.parse::<Url>() else {
+        return false;
+    };
+    let same_scheme = url.scheme() == page.scheme();
+    let same_host = url.host_str() == page.host_str();
+    same_scheme && same_host && url.path() == page.path()
+}
+
+/// What the window may navigate to: reddit and its media hosts, or our own
+/// offline page.
+pub fn is_permitted(url: &Url) -> bool {
+    is_allowed(url) || is_offline_page(url)
+}
+
 /// Internal action requests sent by the injected skin through a hidden frame.
 /// The navigation is always cancelled in Rust; the page only names the action
 /// and Rust decides what it does. Only these three benign UI actions exist.
@@ -156,6 +176,30 @@ mod tests {
         assert!(is_allowed(&parse(
             "https://www.redditstatic.com/shreddit/app.js"
         )));
+    }
+
+    #[test]
+    fn the_offline_page_is_permitted_but_not_allowlisted() {
+        let offline = parse(OFFLINE_PAGE);
+        assert!(is_offline_page(&offline));
+        assert!(is_permitted(&offline));
+        assert!(!is_allowed(&offline));
+        let retry = parse("http://tauri.localhost/offline.html?retry=1");
+        assert!(is_permitted(&retry));
+    }
+
+    #[test]
+    fn only_the_offline_page_is_permitted_on_the_local_host() {
+        let settings = parse("http://tauri.localhost/settings.html");
+        let secure = parse("https://tauri.localhost/offline.html");
+        let lookalike = parse("http://tauri.localhost.example.com/offline.html");
+        let elsewhere = parse("http://example.com/offline.html");
+        assert!(!is_permitted(&settings));
+        assert!(!is_permitted(&parse("http://tauri.localhost/")));
+        assert!(!is_permitted(&secure));
+        assert!(!is_permitted(&lookalike));
+        assert!(!is_permitted(&elsewhere));
+        assert!(is_permitted(&parse("https://www.reddit.com/login/")));
     }
 
     #[test]
