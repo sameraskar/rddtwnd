@@ -21,6 +21,53 @@
       "[data-fullname^='t3_']",
     ],
     comment: ["shreddit-comment", "div.comment"],
+    removal: {
+      promotedTags: [
+        "shreddit-ad-post",
+        "reddit-ad-post",
+        "shreddit-promoted-post",
+        "shreddit-sponsored-post",
+      ],
+      railContainer:
+        "aside, [role='complementary'], [data-testid*='sidebar'], [data-testid*='right-rail'], [data-testid*='rail']",
+      adBoxes: [
+        "shreddit-sidebar-ad",
+        "reddit-sidebar-ad",
+        "[data-testid='sidebar-ad']",
+        "[data-testid='right-rail-ad']",
+        "[data-testid='ad-slot']",
+      ],
+      clutterBoxes: [
+        "shreddit-premium-upsell",
+        "shreddit-trending-posts",
+        "shreddit-happening-now",
+        "shreddit-community-spotlight",
+        "shreddit-app-banner",
+        "shreddit-open-in-app-banner",
+        "[data-testid='premium-upsell']",
+        "[data-testid='trending-posts']",
+        "[data-testid='happening-now']",
+        "[data-testid='community-spotlight']",
+        "[data-testid='open-in-app-banner']",
+        "[data-testid='app-redirect-banner']",
+      ],
+      banners: [
+        "[data-testid*='app-banner']",
+        "[data-testid*='open-in-app']",
+        "[data-testid*='app-install']",
+        "[data-testid*='xpromo']",
+        "xpromo-top-banner",
+      ],
+      headings: "h1, h2, h3, h4, [role='heading'], [data-testid*='heading' i], [data-testid*='title' i]",
+      controls: "button, [role='button'], a",
+      awardIcons: [
+        "[data-testid*='award' i]",
+        "[slot*='award' i]",
+        "award-badge",
+        "shreddit-award",
+        "[aria-label*='award' i]",
+      ].join(", "),
+    },
   };
 
   // Palettes. The accent comes from settings; everything else is fixed and
@@ -70,6 +117,8 @@
     mute_autoplay: true,
     hide_read_posts: false,
     nsfw_blur: true,
+    hide_promoted: true,
+    hide_rail_clutter: true,
     hide_recommended: true,
     subreddit_prefs: {},
     filters: {},
@@ -87,6 +136,9 @@
     scanScheduled: false,
     pendingPosts: [],
     pendingComments: [],
+    pendingRoots: [],
+    removed: [],
+    hiddenStatic: [],
     processed: new WeakSet(),
     chrome: new WeakMap(),
     chromeNodes: [],
@@ -148,6 +200,484 @@
     }
     state.chromeNodes = [];
     state.chrome = new WeakMap();
+  }
+
+  // ---- Removal rules -------------------------------------------------------
+  // Every rule is marker based. A post is only treated as promoted or
+  // recommended when Reddit itself says so in an attribute or a label slot,
+  // never because of words in its title or body. A container is never
+  // removed while it holds a normal post, a comment or a form.
+
+  function normalizeText(value) {
+    return String(value || "").toLowerCase().replace(/\s+/g, " ").trim();
+  }
+
+  function truthyMarker(value) {
+    if (value === null || value === undefined) return false;
+    const text = String(value).toLowerCase().trim();
+    return text !== "" && text !== "false" && text !== "0" && text !== "no" && text !== "off";
+  }
+
+  function attrMap(node) {
+    const map = {};
+    if (node && node.attributes) {
+      for (const attr of Array.from(node.attributes)) map[attr.name.toLowerCase()] = attr.value;
+    }
+    return map;
+  }
+
+  function hasBooleanMarker(map, keys) {
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(map, key)) continue;
+      if (map[key] === "" || truthyMarker(map[key])) return true;
+    }
+    return false;
+  }
+
+  function promotedMarker(attrs) {
+    const map = {};
+    for (const key of Object.keys(attrs || {})) map[key.toLowerCase()] = attrs[key];
+    const booleanMarkers = [
+      "promoted",
+      "is-promoted",
+      "is_promoted",
+      "sponsored",
+      "is-sponsored",
+      "is_sponsored",
+      "data-promoted",
+      "data-sponsored",
+    ];
+    if (hasBooleanMarker(map, booleanMarkers)) return true;
+    for (const key of ["ad-id", "ad_id", "data-ad-id", "adserverimpressionid"]) {
+      if (truthyMarker(map[key])) return true;
+    }
+    const type = normalizeText(map["post-type"] || map["post_type"] || map["data-type"]);
+    return ["promoted", "sponsored", "ad", "advertisement", "promo"].includes(type);
+  }
+
+  function recommendedMarker(attrs) {
+    const map = {};
+    for (const key of Object.keys(attrs || {})) map[key.toLowerCase()] = attrs[key];
+    const booleanMarkers = [
+      "recommended",
+      "is-recommended",
+      "recommendation",
+      "suggested",
+      "is-suggested",
+    ];
+    if (hasBooleanMarker(map, booleanMarkers)) return true;
+    if (normalizeText(map["recommendation-source"]) !== "") return true;
+    const type = normalizeText(
+      map["post-type"] || map["post_type"] || map["feed-element"] || map["data-type"]
+    );
+    return ["recommended", "recommendation", "suggested"].includes(type);
+  }
+
+  function isAwardControl(label) {
+    const text = normalizeText(label).replace(/_/g, "-");
+    if (!text) return false;
+    return (
+      /^((give|send|add)[- ])?(an?[- ]|reddit[- ])?awards?([- ]?(button|control))?$/.test(text) ||
+      text === "award this post" ||
+      text === "award this comment"
+    );
+  }
+
+  function isNoiseControl(label) {
+    const text = normalizeText(label);
+    if (!text) return false;
+    if (/(reply|edit|collapse)/.test(text)) return false;
+    return /^(repost|crosspost)\b/.test(text);
+  }
+
+  function railHeadingKind(text) {
+    const title = normalizeText(text);
+    if (!title) return "";
+    if (
+      /^(trending|trending now|trending today|trending posts|trending on reddit)$/.test(title)
+    ) {
+      return "trending";
+    }
+    if (title === "happening now") return "happening-now";
+    if (title === "community spotlight" || title === "spotlight") return "spotlight";
+    if (
+      /^(reddit )?premium$/.test(title) ||
+      title === "premium upsell" ||
+      title === "reddit premium membership"
+    ) {
+      return "premium";
+    }
+    if (title === "recommended communities" || title === "explore communities") {
+      return "communities";
+    }
+    if (title === "sponsored" || title === "advertisement" || title === "promoted") {
+      return "sponsored";
+    }
+    if (
+      /^open (reddit )?in (the )?app$/.test(title) ||
+      title === "get the app" ||
+      title === "get reddit app"
+    ) {
+      return "open-in-app";
+    }
+    return "";
+  }
+
+  const PROTECTED_CONTAINERS = [
+    "BODY",
+    "HTML",
+    "MAIN",
+    "SHREDDIT-FEED",
+    "SHREDDIT-POST",
+    "SHREDDIT-COMMENT",
+    "ASIDE",
+  ];
+
+  function isProtectedContainer(node) {
+    if (!node || node.nodeType !== 1) return true;
+    if (PROTECTED_CONTAINERS.includes(node.tagName)) return true;
+    const role = (node.getAttribute("role") || "").toLowerCase();
+    return role === "main" || role === "feed" || role === "complementary";
+  }
+
+  // True when the node holds anything the skin must never hide: a normal
+  // post, a comment thread or a form.
+  function containsNormalPost(node, settings) {
+    if (!node || node.nodeType !== 1) return false;
+    try {
+      const selector = SELECTORS.post.join(",");
+      for (const post of Array.from(node.querySelectorAll(selector))) {
+        const attrs = attrMap(post);
+        const promoted = settings.hide_promoted && promotedMarker(attrs);
+        const recommended = settings.hide_recommended && recommendedMarker(attrs);
+        if (!promoted && !recommended) return true;
+      }
+      if (node.querySelector("shreddit-comment, div.comment, form, textarea")) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function restoreRemovedNodes() {
+    for (let i = state.removed.length - 1; i >= 0; i--) {
+      const record = state.removed[i];
+      try {
+        const node = record.node;
+        if (!node || node.isConnected || !record.parent) continue;
+        if (record.next && record.next.parentNode === record.parent) {
+          record.parent.insertBefore(node, record.next);
+        } else {
+          record.parent.appendChild(node);
+        }
+      } catch (_) {}
+    }
+    state.removed = [];
+  }
+
+  function restoreStaticNodes() {
+    for (let i = state.hiddenStatic.length - 1; i >= 0; i--) {
+      const record = state.hiddenStatic[i];
+      try {
+        if (record.node) {
+          record.node.hidden = record.hidden;
+          record.node.removeAttribute("data-rddtwnd-removed");
+        }
+      } catch (_) {}
+    }
+    state.hiddenStatic = [];
+    for (const node of document.querySelectorAll("[data-rddtwnd-removed]")) {
+      node.removeAttribute("data-rddtwnd-removed");
+    }
+  }
+
+  function resetRemovalMarks() {
+    restoreRemovedNodes();
+    restoreStaticNodes();
+    for (const node of document.querySelectorAll("[data-rddtwnd-award]")) {
+      node.removeAttribute("data-rddtwnd-award");
+      node.removeAttribute("aria-disabled");
+    }
+    for (const node of document.querySelectorAll("[data-rddtwnd-noise]")) {
+      node.removeAttribute("data-rddtwnd-noise");
+    }
+  }
+
+  function removeFeedNode(node, reason) {
+    if (!node || node.nodeType !== 1 || !node.parentNode) return false;
+    const settings = state.settings;
+    if (!settings || !settings.enabled) return false;
+    if (containsNormalPost(node, settings)) return false;
+    const chrome = state.chrome.get(node);
+    if (chrome) {
+      if (chrome.header && chrome.header.parentNode) chrome.header.remove();
+      if (chrome.actions && chrome.actions.parentNode) chrome.actions.remove();
+      state.chromeNodes = state.chromeNodes.filter(
+        (entry) => entry !== chrome.header && entry !== chrome.actions
+      );
+      state.chrome.delete(node);
+    }
+    let target = node;
+    const parent = node.parentNode;
+    if (parent && !isProtectedContainer(parent) && parent !== document.body) {
+      let others = 0;
+      for (const child of Array.from(parent.childNodes)) {
+        if (child === node) continue;
+        if (child.nodeType === 3 && child.textContent.trim() === "") continue;
+        if (child.nodeType === 8) continue;
+        if (child.nodeType === 1) {
+          if (child.hasAttribute("data-rddtwnd")) continue;
+          if (chrome && (child === chrome.header || child === chrome.actions)) continue;
+          if (["SCRIPT", "STYLE", "TEMPLATE"].includes(child.tagName)) continue;
+        }
+        others += 1;
+        break;
+      }
+      if (others === 0) target = parent;
+    }
+    const targetParent = target.parentNode;
+    if (!targetParent) return false;
+    const next = target.nextSibling;
+    target.remove();
+    state.removed.push({ node: target, parent: targetParent, next, reason });
+    state.pendingPosts = state.pendingPosts.filter((entry) => entry !== node);
+    state.pendingComments = state.pendingComments.filter((entry) => entry !== node);
+    return true;
+  }
+
+  function hideStaticNode(node, reason) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.hasAttribute("data-rddtwnd")) return false;
+    const settings = state.settings;
+    if (!settings || !settings.enabled) return false;
+    if (containsNormalPost(node, settings)) return false;
+    if (node.getAttribute("data-rddtwnd-removed") === reason) return true;
+    if (!node.hasAttribute("data-rddtwnd-removed")) {
+      state.hiddenStatic.push({ node, hidden: Boolean(node.hidden) });
+    }
+    node.hidden = true;
+    node.setAttribute("data-rddtwnd-removed", reason);
+    return true;
+  }
+
+  function markDisplayOnly(node) {
+    if (!node || node.nodeType !== 1 || node.hasAttribute("data-rddtwnd")) return;
+    if (node.getAttribute("data-rddtwnd-award") === "display") return;
+    node.setAttribute("data-rddtwnd-award", "display");
+    node.setAttribute("aria-disabled", "true");
+  }
+
+  function markAwardsAndNoise(container, includeNoise) {
+    if (!container || container.nodeType !== 1) return;
+    try {
+      const controls = Array.from(container.querySelectorAll(SELECTORS.removal.controls));
+      for (const control of controls) {
+        if (control.hasAttribute("data-rddtwnd")) continue;
+        const labels = [
+          control.getAttribute("aria-label"),
+          control.getAttribute("title"),
+          control.getAttribute("data-testid"),
+          control.textContent,
+        ];
+        if (labels.some((label) => isAwardControl(label))) {
+          markDisplayOnly(control);
+          continue;
+        }
+        if (includeNoise && labels.some((label) => isNoiseControl(label))) {
+          control.setAttribute("data-rddtwnd-noise", "hidden");
+        }
+      }
+      const icons = Array.from(container.querySelectorAll(SELECTORS.removal.awardIcons));
+      for (const icon of icons) {
+        if (icon.hasAttribute("data-rddtwnd")) continue;
+        markDisplayOnly(icon);
+      }
+    } catch (_) {}
+  }
+
+  function applyRemovalToPost(post, settings) {
+    if (!post || !post.isConnected) return false;
+    const attrs = attrMap(post);
+    if (settings.hide_promoted) {
+      if (promotedMarker(attrs)) return removeFeedNode(post, "promoted");
+      let label = null;
+      try {
+        label = post.querySelector(
+          "[slot='promoted-label'], [slot='sponsored-label'], " +
+            "[data-testid='promoted-label'], [data-testid='sponsored-label']"
+        );
+      } catch (_) {}
+      if (label) return removeFeedNode(post, "promoted");
+    }
+    if (settings.hide_recommended && recommendedMarker(attrs)) {
+      return removeFeedNode(post, "recommended");
+    }
+    return false;
+  }
+
+  function hideRailHeadings(root, settings) {
+    if (!root || root.nodeType !== 1) return;
+    const railSelector = SELECTORS.removal.railContainer;
+    const containers = [];
+    try {
+      if (safeMatches(root, railSelector)) containers.push({ rail: root, scope: root });
+      const owningRail = root.closest ? root.closest(railSelector) : null;
+      if (owningRail && !containers.length) {
+        containers.push({ rail: owningRail, scope: root });
+      }
+      for (const rail of Array.from(root.querySelectorAll(railSelector))) {
+        containers.push({ rail, scope: rail });
+      }
+    } catch (_) {
+      return;
+    }
+    if (!containers.length) return;
+    const seen = new Set();
+    for (const entry of containers) {
+      const rail = entry.rail;
+      const scope = entry.scope;
+      let headings = [];
+      try {
+        if (scope !== rail) {
+          if (safeMatches(scope, SELECTORS.removal.headings)) headings.push(scope);
+          headings = headings.concat(
+            Array.from(scope.querySelectorAll(SELECTORS.removal.headings))
+          );
+        } else {
+          headings = Array.from(rail.querySelectorAll(SELECTORS.removal.headings));
+        }
+      } catch (_) {
+        continue;
+      }
+      for (const heading of headings) {
+        if (seen.has(heading)) continue;
+        seen.add(heading);
+        if (heading.closest("[data-rddtwnd]")) continue;
+        const kind = railHeadingKind(heading.textContent);
+        if (!kind) continue;
+        const isAdKind = kind === "sponsored";
+        if (isAdKind && !settings.hide_promoted) continue;
+        if (!isAdKind && !settings.hide_rail_clutter) continue;
+        let box = heading;
+        for (let step = 0; step < 6; step++) {
+          const parent = box.parentElement;
+          if (!parent || parent === rail || safeMatches(parent, railSelector)) break;
+          if (PROTECTED_CONTAINERS.includes(parent.tagName)) break;
+          if (containsNormalPost(parent, settings)) break;
+          box = parent;
+        }
+        if (box === rail || containsNormalPost(box, settings)) continue;
+        hideStaticNode(box, isAdKind ? "promoted-ad" : "rail-" + kind);
+      }
+    }
+  }
+
+  function hideOpenInApp(root, settings) {
+    if (!root || root.nodeType !== 1) return;
+    try {
+      for (const selector of SELECTORS.removal.banners) {
+        if (safeMatches(root, selector)) hideStaticNode(root, "open-in-app");
+        for (const node of Array.from(root.querySelectorAll(selector))) {
+          hideStaticNode(node, "open-in-app");
+        }
+      }
+      const controls = [];
+      if (safeMatches(root, "a, button, [role='button']")) controls.push(root);
+      const found = Array.from(root.querySelectorAll("a, button, [role='button']"));
+      for (const control of controls.concat(found)) {
+        if (control.closest("[data-rddtwnd]")) continue;
+        const label = normalizeText(control.textContent);
+        if (!/^(open (reddit )?in (the )?app|get the app|get reddit app)$/.test(label)) {
+          continue;
+        }
+        const container = control.closest(
+          "[data-testid*='banner' i], [class*='banner' i], [class*='promo' i], " +
+            "aside, [role='complementary']"
+        );
+        if (!container || container === control) continue;
+        hideStaticNode(container, "open-in-app");
+      }
+    } catch (_) {}
+  }
+
+  function applyRemovalToRoot(root, settings) {
+    if (!root || root.nodeType !== 1 || !root.isConnected) return;
+    if (root.hasAttribute("data-rddtwnd")) return;
+    const selectors = SELECTORS.removal.promotedTags.concat(
+      SELECTORS.removal.adBoxes,
+      SELECTORS.removal.clutterBoxes,
+      SELECTORS.removal.banners
+    );
+    const visit = (node) => {
+      if (!node || node.nodeType !== 1 || node.hasAttribute("data-rddtwnd")) return;
+      const matchesAny = (list) => list.some((selector) => safeMatches(node, selector));
+      if (settings.hide_promoted && matchesAny(SELECTORS.removal.promotedTags)) {
+        removeFeedNode(node, "promoted");
+        return;
+      }
+      if (settings.hide_promoted && matchesAny(SELECTORS.removal.adBoxes)) {
+        hideStaticNode(node, "promoted-ad");
+        return;
+      }
+      if (settings.hide_rail_clutter && matchesAny(SELECTORS.removal.clutterBoxes)) {
+        hideStaticNode(node, "rail-clutter");
+        return;
+      }
+      if (settings.hide_rail_clutter && matchesAny(SELECTORS.removal.banners)) {
+        hideStaticNode(node, "open-in-app");
+      }
+    };
+    visit(root);
+    try {
+      for (const selector of selectors) {
+        for (const node of Array.from(root.querySelectorAll(selector))) visit(node);
+      }
+    } catch (_) {}
+    if (settings.hide_promoted || settings.hide_rail_clutter) {
+      hideRailHeadings(root, settings);
+    }
+    if (settings.hide_rail_clutter) hideOpenInApp(root, settings);
+  }
+
+  function applyRemovals(settings) {
+    resetRemovalMarks();
+    const hidePromoted = settings.hide_promoted !== false;
+    const hideClutter = settings.hide_rail_clutter !== false;
+    const hideRecommended = settings.hide_recommended !== false;
+    const active = Object.assign({}, settings, {
+      hide_promoted: hidePromoted,
+      hide_rail_clutter: hideClutter,
+      hide_recommended: hideRecommended,
+    });
+    const hideAll = (selectorList, reason) => {
+      for (const selector of selectorList) {
+        try {
+          for (const node of Array.from(document.querySelectorAll(selector))) {
+            hideStaticNode(node, reason);
+          }
+        } catch (_) {}
+      }
+    };
+    if (hidePromoted) {
+      for (const selector of SELECTORS.removal.promotedTags) {
+        try {
+          for (const node of Array.from(document.querySelectorAll(selector))) {
+            removeFeedNode(node, "promoted");
+          }
+        } catch (_) {}
+      }
+      hideAll(SELECTORS.removal.adBoxes, "promoted-ad");
+    }
+    if (hideClutter) hideAll(SELECTORS.removal.clutterBoxes, "rail-clutter");
+    for (const post of allPosts()) {
+      if (applyRemovalToPost(post, active)) continue;
+      markAwardsAndNoise(post, true);
+    }
+    for (const comment of allComments()) {
+      markAwardsAndNoise(comment, false);
+    }
+    if (document.body && (hidePromoted || hideClutter)) {
+      hideRailHeadings(document.body, active);
+    }
+    if (document.body && hideClutter) hideOpenInApp(document.body, active);
   }
 
   // A click on the coloured depth bar at the left edge of a comment (or on
@@ -222,6 +752,10 @@
   function destroy() {
     stopObservers();
     clearChrome();
+    resetRemovalMarks();
+    state.pendingPosts = [];
+    state.pendingComments = [];
+    state.pendingRoots = [];
     removeById("rddtwnd-style");
     removeById("rddtwnd-switcher-trigger");
     removeById("rddtwnd-thread-nav");
@@ -587,7 +1121,16 @@ shreddit-post:has(+ .rddtwnd-actions),
 }
 /* Hidden and read states. */
 :root[data-rddtwnd="on"] shreddit-post[hidden],
-:root[data-rddtwnd="on"] [data-rddtwnd-hidden] {
+:root[data-rddtwnd="on"] [data-rddtwnd-hidden],
+:root[data-rddtwnd="on"] [hidden][data-rddtwnd-removed],
+:root[data-rddtwnd="on"] [data-rddtwnd-removed] {
+  display: none !important;
+}
+:root[data-rddtwnd="on"] [data-rddtwnd-award="display"] {
+  pointer-events: none !important;
+  cursor: default !important;
+}
+:root[data-rddtwnd="on"] [data-rddtwnd-noise="hidden"] {
   display: none !important;
 }
 :root[data-rddtwnd="on"] .rddtwnd-marked-read {
@@ -1164,8 +1707,10 @@ shreddit-post:has(+ .rddtwnd-actions),
     state.scanScheduled = false;
     state.pendingPosts = [];
     state.pendingComments = [];
+    state.pendingRoots = [];
     const settings = state.settings;
     if (!settings || !settings.enabled) return;
+    applyRemovals(settings);
     for (const post of allPosts()) {
       decoratePost(post, settings);
       if (state.chrome.has(post)) applyPostStates(post);
@@ -1212,20 +1757,35 @@ shreddit-post:has(+ .rddtwnd-actions),
     if (!settings || !settings.enabled) {
       state.pendingPosts = [];
       state.pendingComments = [];
+      state.pendingRoots = [];
       return;
     }
     const posts = state.pendingPosts;
     const comments = state.pendingComments;
+    const roots = state.pendingRoots;
     state.pendingPosts = [];
     state.pendingComments = [];
+    state.pendingRoots = [];
     for (const post of posts) {
       if (!post.isConnected) continue;
-      decoratePost(post, settings);
-      if (state.chrome.has(post)) applyPostStates(post);
+      try {
+        if (applyRemovalToPost(post, settings)) continue;
+        decoratePost(post, settings);
+        if (state.chrome.has(post)) applyPostStates(post);
+        markAwardsAndNoise(post, true);
+      } catch (_) {}
     }
     for (const comment of comments) {
       if (!comment.isConnected) continue;
-      decorateComment(comment);
+      try {
+        decorateComment(comment);
+        markAwardsAndNoise(comment, false);
+      } catch (_) {}
+    }
+    for (const root of roots) {
+      try {
+        applyRemovalToRoot(root, settings);
+      } catch (_) {}
     }
     ensureThreadNav();
   }
@@ -1242,11 +1802,22 @@ shreddit-post:has(+ .rddtwnd-actions),
       const settings = state.settings;
       if (!settings || !settings.enabled) return;
       for (const mutation of mutations) {
-        for (const node of mutation.addedNodes) {
-          collectAdded(node, settings);
-        }
+        try {
+          for (const node of mutation.addedNodes) {
+            if (node.nodeType === 1 && !node.hasAttribute("data-rddtwnd")) {
+              state.pendingRoots.push(node);
+            }
+            collectAdded(node, settings);
+          }
+        } catch (_) {}
       }
-      if (state.pendingPosts.length || state.pendingComments.length) scheduleScan();
+      if (
+        state.pendingPosts.length ||
+        state.pendingComments.length ||
+        state.pendingRoots.length
+      ) {
+        scheduleScan();
+      }
     });
     observer.observe(document.body, { childList: true, subtree: true });
     state.observers.push(observer);
@@ -1632,7 +2203,18 @@ shreddit-post:has(+ .rddtwnd-actions),
     destroy,
     takeReadIds,
     selectors: SELECTORS,
-    pure: { entryMatches, onAccent, contrastRatio, luminance, cssCustomProperties },
+    pure: {
+      entryMatches,
+      onAccent,
+      contrastRatio,
+      luminance,
+      cssCustomProperties,
+      promotedMarker,
+      recommendedMarker,
+      isAwardControl,
+      isNoiseControl,
+      railHeadingKind,
+    },
   };
 
   const INITIAL = /*__RDDTWND_STATE__*/null;

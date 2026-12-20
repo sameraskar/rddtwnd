@@ -270,6 +270,8 @@ pub struct SkinSettings {
     pub mute_autoplay: bool,
     pub hide_read_posts: bool,
     pub nsfw_blur: bool,
+    pub hide_promoted: bool,
+    pub hide_rail_clutter: bool,
     pub hide_recommended: bool,
     pub filters: Filters,
     pub card_buttons: Vec<CardButton>,
@@ -296,6 +298,8 @@ impl Default for SkinSettings {
             mute_autoplay: true,
             hide_read_posts: false,
             nsfw_blur: true,
+            hide_promoted: true,
+            hide_rail_clutter: true,
             hide_recommended: true,
             filters: Filters::default(),
             card_buttons: ALL_CARD_BUTTONS.to_vec(),
@@ -680,6 +684,8 @@ mod tests {
         assert!(skin.mute_autoplay);
         assert!(!skin.hide_read_posts);
         assert!(skin.nsfw_blur);
+        assert!(skin.hide_promoted);
+        assert!(skin.hide_rail_clutter);
         assert!(skin.hide_recommended);
         assert_eq!(skin.card_buttons, ALL_CARD_BUTTONS.to_vec());
         assert_eq!(skin.inline_media.images, MediaOpen::InApp);
