@@ -141,6 +141,7 @@
     removed: [],
     hiddenStatic: [],
     processed: new WeakSet(),
+    declinedAd: new WeakSet(),
     chrome: new WeakMap(),
     chromeNodes: [],
     style: null,
@@ -184,6 +185,60 @@
       } catch (_) {}
     }
     return null;
+  }
+
+  function deepQueryAll(root, selector) {
+    const found = [];
+    const seen = new Set();
+    const visit = (scope) => {
+      if (!scope || seen.has(scope) || typeof scope.querySelectorAll !== "function") return;
+      seen.add(scope);
+      try {
+        for (const node of Array.from(scope.querySelectorAll(selector))) found.push(node);
+      } catch (_) {}
+      let all = [];
+      try {
+        all = Array.from(scope.querySelectorAll("*"));
+      } catch (_) {}
+      for (const node of all) {
+        const inner = node.shadowRoot || shadowHosts.get(node);
+        if (inner) visit(inner);
+      }
+    };
+    visit(root);
+    return found;
+  }
+
+  function tryDeep(root, selectorList) {
+    for (const selector of selectorList) {
+      const found = deepQueryAll(root, selector);
+      if (found.length) return found[0];
+    }
+    return null;
+  }
+
+  function copyText(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        const pending = navigator.clipboard.writeText(text);
+        if (pending && typeof pending.catch === "function") pending.catch(() => {});
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      if (area.select) area.select();
+      const ok = document.execCommand ? document.execCommand("copy") : false;
+      area.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
   }
 
   function allPosts() {
@@ -322,6 +377,117 @@
     return ["recommended", "recommendation", "suggested"].includes(type);
   }
 
+  const HEADER_AD_WORDS = ["ad", "promoted", "sponsored"];
+  const HEADER_CONTAINER_SELECTOR = [
+    "[slot='credit-bar']",
+    "[slot*='credit' i]",
+    "[slot*='post-header' i]",
+    "[slot*='post-meta' i]",
+    "[data-testid*='credit-bar' i]",
+    "[data-testid*='post-header' i]",
+    "shreddit-post-credit-bar",
+    "shreddit-post-header",
+  ].join(", ");
+
+  // A standalone Ad or Promoted label in the post header, also when the
+  // header renders it inline after the author with a dash or dot separator.
+  const HEADER_SEPARATOR = /^[-,\u2013\u2014.:;()\u2022\u00b7|]+$/;
+
+  function headerLabelText(text) {
+    const normalized = normalizeText(text);
+    if (!normalized) return false;
+    const parts = normalized.split(/\s+/).filter(Boolean);
+    for (let index = 0; index < parts.length; index++) {
+      const word = parts[index].replace(
+        /^[-,\u2013\u2014.:;()\u2022\u00b7|]+|[-,\u2013\u2014.:;()\u2022\u00b7|]+$/g,
+        ""
+      );
+      if (!HEADER_AD_WORDS.includes(word)) continue;
+      if (parts.length === 1) return true;
+      const prev = index > 0 ? parts[index - 1] : "";
+      const next = index + 1 < parts.length ? parts[index + 1] : "";
+      if (HEADER_SEPARATOR.test(prev) || HEADER_SEPARATOR.test(next)) return true;
+    }
+    return false;
+  }
+
+  function headerAdContainers(post) {
+    const containers = [];
+    try {
+      if (post.matches && post.matches(HEADER_CONTAINER_SELECTOR)) containers.push(post);
+      for (const node of Array.from(post.querySelectorAll(HEADER_CONTAINER_SELECTOR))) {
+        containers.push(node);
+      }
+    } catch (_) {}
+    if (containers.length) return containers;
+    for (const node of Array.from(post.children || [])) {
+      const slot = (node.getAttribute && node.getAttribute("slot")) || "";
+      if (/title|text-body|media|comment|flair|award|thumbnail/i.test(slot)) continue;
+      containers.push(node);
+    }
+    return containers;
+  }
+
+  function headerHasAdLabel(post) {
+    if (!post || !post.isConnected) return false;
+    for (const container of headerAdContainers(post)) {
+      if (headerLabelText(container.textContent)) return true;
+      let parts = [];
+      try {
+        parts = Array.from(container.querySelectorAll("span, a, div, p"));
+      } catch (_) {}
+      for (const node of parts) {
+        if (node.children && node.children.length) continue;
+        if (headerLabelText(node.textContent)) return true;
+      }
+      let labelled = [];
+      try {
+        labelled = Array.from(container.querySelectorAll("[aria-label], [title]"));
+      } catch (_) {}
+      for (const node of labelled) {
+        if (
+          headerLabelText(node.getAttribute("aria-label")) ||
+          headerLabelText(node.getAttribute("title"))
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function postContainerShape(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = node.tagName.toLowerCase();
+    const testid = normalizeText(node.getAttribute("data-testid"));
+    if (tag !== "shreddit-post" && testid !== "post-container") return false;
+    if (!holdsOnlyOnePost(node)) return false;
+    if (tag === "shreddit-post") return true;
+    const attrs = attrMap(node);
+    return Boolean(
+      attrs.permalink ||
+        attrs.author ||
+        attrs["post-id"] ||
+        attrs["comment-count"] !== undefined ||
+        attrs.score !== undefined
+    );
+  }
+
+  function isAdPost(post, settings) {
+    if (!post || !post.isConnected) return false;
+    const attrs = attrMap(post);
+    if (promotedMarker(attrs)) return true;
+    let label = null;
+    try {
+      label = post.querySelector(
+        "[slot='promoted-label'], [slot='sponsored-label'], " +
+          "[data-testid='promoted-label'], [data-testid='sponsored-label']"
+      );
+    } catch (_) {}
+    if (label) return true;
+    return headerHasAdLabel(post);
+  }
+
   function isAwardControl(label) {
     const text = normalizeText(label).replace(/_/g, "-");
     if (!text) return false;
@@ -397,7 +563,7 @@
       const selector = SELECTORS.post.join(",");
       for (const post of Array.from(node.querySelectorAll(selector))) {
         const attrs = attrMap(post);
-        const promoted = settings.hide_promoted && promotedMarker(attrs);
+        const promoted = settings.hide_promoted && (promotedMarker(attrs) || headerHasAdLabel(post));
         const recommended = settings.hide_recommended && recommendedMarker(attrs);
         if (!promoted && !recommended) return true;
       }
@@ -572,6 +738,13 @@
         );
       } catch (_) {}
       if (label) return removeFeedNode(post, "promoted");
+      if (headerHasAdLabel(post)) {
+        if (postContainerShape(post)) return removeFeedNode(post, "promoted-header");
+        if (!state.declinedAd.has(post)) {
+          state.declinedAd.add(post);
+          diag.declined += 1;
+        }
+      }
     }
     if (settings.hide_recommended && recommendedMarker(attrs)) {
       return removeFeedNode(post, "recommended");
@@ -1230,6 +1403,44 @@ shreddit-post:has(+ .rddtwnd-actions),
 .rddtwnd-badge-nsfw {
   color: #d29d22;
   border-color: #d29d22;
+}
+/* One action bar: Reddit's native action row is hidden so the skin row is
+   the only bar on a card and every control in it stays clickable. */
+:root[data-rddtwnd="on"] shreddit-post [slot="post-actions"],
+:root[data-rddtwnd="on"] shreddit-post [data-testid="post-actions"],
+:root[data-rddtwnd="on"] shreddit-post [data-testid="post-action-bar"],
+:root[data-rddtwnd="on"] shreddit-post shreddit-post-action-bar,
+:root[data-rddtwnd="on"] shreddit-post shreddit-post-actions,
+:root[data-rddtwnd="on"] shreddit-post post-action-bar,
+:root[data-rddtwnd="on"] shreddit-post #post-actions {
+  display: none !important;
+}
+/* Visible play affordance for paused media whose own controls are hidden. */
+.rddtwnd-media-gate {
+  position: fixed;
+  z-index: 2147483645;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 56px;
+  height: 36px;
+  padding: 0 14px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--rddtwnd-border);
+  background: color-mix(in srgb, var(--rddtwnd-bg) 86%, transparent);
+  color: var(--rddtwnd-text);
+  font: 600 13px/1 "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.rddtwnd-media-gate:hover {
+  border-color: var(--rddtwnd-accent);
+}
+.rddtwnd-media-gate:focus-visible {
+  outline: 2px solid var(--rddtwnd-accent);
+  outline-offset: 2px;
 }
 /* Views: list and small card layouts, plus the large media two column card as
    the default desktop card. */
@@ -1896,26 +2107,38 @@ shreddit-post:has(+ .rddtwnd-actions),
       const button = document.createElement("button");
       button.type = "button";
       button.setAttribute("data-rddtwnd-action", type);
+      button.addEventListener("click", (event) => {
+        if (event) event.stopPropagation();
+      });
       if (type === "vote") {
         button.textContent = "Upvote" + (score ? " " + score : "");
         button.setAttribute("aria-label", "Upvote");
         button.addEventListener("click", () => {
           button.classList.toggle("rddtwnd-voted");
-          const vote = tryFirst(post, ["faceplate-upvote-button button", "shreddit-post-vote button", "button[aria-label*='upvote' i]"]);
+          const vote = tryDeep(post, [
+            "faceplate-upvote-button button",
+            "shreddit-post-vote button",
+            "button[aria-label*='upvote' i]",
+          ]);
           if (vote) vote.click();
         });
       } else if (type === "comments") {
         button.textContent = "Comments" + (commentCount ? " " + commentCount : "");
         button.setAttribute("aria-label", "Open comments");
         button.addEventListener("click", () => {
-          window.location.href = permalink || "/";
+          const href = permalink
+            ? new URL(permalink, "https://www.reddit.com").href
+            : postHref(post) || window.location.href;
+          window.location.href = href;
         });
       } else if (type === "share") {
         button.textContent = "Share";
         button.setAttribute("aria-label", "Copy link");
         button.addEventListener("click", () => {
-          const url = permalink ? new URL(permalink, "https://www.reddit.com").href : window.location.href;
-          if (navigator.clipboard) navigator.clipboard.writeText(url).catch(() => {});
+          const url = permalink
+            ? new URL(permalink, "https://www.reddit.com").href
+            : postHref(post) || window.location.href;
+          copyText(url);
           button.textContent = "Copied";
           window.setTimeout(() => {
             button.textContent = "Share";
@@ -1925,7 +2148,10 @@ shreddit-post:has(+ .rddtwnd-actions),
         button.textContent = "Save";
         button.setAttribute("aria-label", "Save post");
         button.addEventListener("click", () => {
-          const save = tryFirst(post, ["shreddit-save-button button", "button[aria-label*='save' i]"]);
+          const save = tryDeep(post, [
+            "shreddit-save-button button",
+            "button[aria-label*='save' i]",
+          ]);
           if (save) save.click();
           button.textContent = button.textContent === "Saved" ? "Save" : "Saved";
         });
@@ -1939,7 +2165,11 @@ shreddit-post:has(+ .rddtwnd-actions),
         button.textContent = "More";
         button.setAttribute("aria-label", "More actions");
         button.addEventListener("click", () => {
-          const menu = tryFirst(post, ["shreddit-overflow-menu", "button[aria-label*='overflow' i]"]);
+          const menu = tryDeep(post, [
+            "shreddit-overflow-menu",
+            "button[aria-label*='overflow' i]",
+            "button[aria-label*='more actions' i]",
+          ]);
           if (menu) menu.click();
         });
       }
@@ -1952,6 +2182,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     if (state.processed.has(post)) return;
     state.processed.add(post);
     post.setAttribute("data-rddtwnd-card", activeView(settings));
+    hideNativeActionsInRoot(post.shadowRoot || shadowHosts.get(post));
     const header = buildHeader(post);
     const actions = buildActions(post, settings);
     const parent = post.parentNode;
@@ -2834,15 +3065,190 @@ shreddit-post:has(+ .rddtwnd-actions),
         pending: [],
         gestureAttached: false,
         onGesture: null,
+        gates: new Map(),
+        gateHandlers: null,
+        gateFrame: 0,
       };
     }
     return state.media;
+  }
+
+  function ensureGateListeners(media) {
+    if (media.gateHandlers) return;
+    const update = () => scheduleGates(media);
+    media.gateHandlers = { update };
+    try {
+      window.addEventListener("scroll", update, true);
+      window.addEventListener("resize", update, true);
+    } catch (_) {}
+  }
+
+  function scheduleGates(media) {
+    if (media.gateFrame) return;
+    const run = () => {
+      media.gateFrame = 0;
+      for (const [target, gate] of Array.from(media.gates)) {
+        if (!target.isConnected) {
+          removeMediaGate(media, target);
+          continue;
+        }
+        placeGate(media, target, gate);
+      }
+    };
+    try {
+      media.gateFrame = requestAnimationFrame(run);
+    } catch (_) {
+      run();
+    }
+  }
+
+  function gateState(media, target, kind) {
+    if (kind === "gif") {
+      const record = media.gifs.get(target);
+      if (!record || !record.hasPreview) return null;
+      if (record.active) return "play";
+      return record.clicked ? "pause" : null;
+    }
+    if (target.paused) return "play";
+    if (
+      hasIntent(target) ||
+      (target.getAttribute && target.getAttribute("data-rddtwnd-autoplay") === "off")
+    ) {
+      return "pause";
+    }
+    return null;
+  }
+
+  function placeGate(media, target, gate) {
+    const label = gateState(media, target, gate.kind);
+    if (!label) {
+      if (gate.button.style.display !== "none") gate.button.style.display = "none";
+      return;
+    }
+    if (gate.label !== label) {
+      gate.label = label;
+      const text = label === "play" ? "Play" : "Pause";
+      gate.button.textContent = text;
+      gate.button.setAttribute(
+        "aria-label",
+        gate.kind === "gif" ? text + " GIF" : text + " media"
+      );
+    }
+    let rect = null;
+    try {
+      rect = target.getBoundingClientRect();
+    } catch (_) {}
+    const vw = window.innerWidth || 0;
+    const vh = window.innerHeight || 0;
+    if (
+      !rect ||
+      rect.width < 48 ||
+      rect.height < 32 ||
+      rect.bottom <= 0 ||
+      rect.top >= vh ||
+      rect.right <= 0 ||
+      rect.left >= vw
+    ) {
+      gate.button.style.display = "none";
+      return;
+    }
+    const left = Math.max(44, Math.min(vw - 44, rect.left + rect.width / 2));
+    const top = Math.max(28, Math.min(vh - 28, rect.top + rect.height / 2));
+    gate.button.style.display = "inline-flex";
+    gate.button.style.left = left + "px";
+    gate.button.style.top = top + "px";
+  }
+
+  function gateElementFor(media, target, kind) {
+    let gate = media.gates.get(target);
+    if (gate && gate.button && gate.button.isConnected) return gate;
+    if (!document.body) return null;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "rddtwnd-media-gate";
+    button.setAttribute("data-rddtwnd", "chrome");
+    button.addEventListener("click", (event) => {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      toggleMediaGate(media, target, kind);
+    });
+    document.body.appendChild(button);
+    gate = { button, label: "", kind, wanted: false };
+    media.gates.set(target, gate);
+    ensureGateListeners(media);
+    return gate;
+  }
+
+  function updateMediaGate(media, target, kind) {
+    if (!media || !target || !document.body) return;
+    let gate = media.gates.get(target);
+    const label = gateState(media, target, kind);
+    if (!label) {
+      if (gate && gate.button) gate.button.style.display = "none";
+      return;
+    }
+    if (!gate) {
+      gate = gateElementFor(media, target, kind);
+      if (!gate) return;
+    }
+    gate.kind = kind;
+    gate.wanted = true;
+    placeGate(media, target, gate);
+  }
+
+  function removeMediaGate(media, target) {
+    const gate = media.gates.get(target);
+    if (!gate) return;
+    media.gates.delete(target);
+    try {
+      if (gate.button && gate.button.parentNode) gate.button.remove();
+    } catch (_) {}
+  }
+
+  function toggleMediaGate(media, target, kind) {
+    if (kind === "gif") {
+      const record = media.gifs.get(target);
+      if (!record || !record.hasPreview) return;
+      record.clicked = true;
+      if (record.active) restoreGifSource(target, record);
+      else pauseGifSource(target, record);
+      updateMediaGate(media, target, "gif");
+      return;
+    }
+    markIntent(target);
+    try {
+      if (target.paused) {
+        const playback = target.play();
+        if (playback && typeof playback.catch === "function") playback.catch(() => {});
+      } else {
+        target.pause();
+      }
+    } catch (_) {}
+    updateMediaGate(media, target, "video");
   }
 
   // Shadow roots by host, closed ones included. The hook below sees every root
   // at the moment the page creates it, so a video the page builds inside a
   // root that did not exist at scan time is still reached.
   const shadowHosts = new WeakMap();
+
+  const SHADOW_NATIVE_ACTIONS_CSS =
+    "#action-row, #post-actions, [data-testid='post-actions'], " +
+    "[data-testid='post-action-bar'], shreddit-post-action-bar, shreddit-post-actions, " +
+    "post-action-bar, [slot='post-actions'] { display: none !important; }";
+
+  function hideNativeActionsInRoot(root) {
+    if (!root || typeof root.querySelector !== "function") return;
+    try {
+      if (root.querySelector("style[data-rddtwnd-hide]")) return;
+      const style = document.createElement("style");
+      style.setAttribute("data-rddtwnd-hide", "native-actions");
+      style.textContent = SHADOW_NATIVE_ACTIONS_CSS;
+      root.appendChild(style);
+    } catch (_) {}
+  }
 
   // The play event does not bubble out of a shadow root, so the capture
   // listener sits on the document and on every root. A blocked autoplay is
@@ -2871,6 +3277,7 @@ shreddit-post:has(+ .rddtwnd-actions),
         shadowHosts.set(this, root);
         diag.media.shadowRoots += 1;
         root.addEventListener("play", onPlayCapture, true);
+        if (this.tagName === "SHREDDIT-POST") hideNativeActionsInRoot(root);
       } catch (_) {}
       return root;
     };
@@ -2945,6 +3352,42 @@ shreddit-post:has(+ .rddtwnd-actions),
     return mediaStore().intent.get(video) === true;
   }
 
+  function onVideoClick(event, video, media) {
+    const path = event && typeof event.composedPath === "function" ? event.composedPath() : [];
+    const target = event && event.target;
+    if (path.length && path[0] !== video) return;
+    if (!path.length && target !== video) return;
+    if (video.controls) {
+      const rect = video.getBoundingClientRect ? video.getBoundingClientRect() : null;
+      if (rect && typeof event.clientY === "number" && event.clientY >= rect.bottom - 56) {
+        return;
+      }
+    }
+    markIntent(video);
+    const wasPaused = Boolean(video.paused);
+    const finish = () => {
+      if (!video.isConnected) return;
+      if (Boolean(video.paused) !== wasPaused) {
+        updateMediaGate(media, video, "video");
+        return;
+      }
+      try {
+        if (wasPaused) {
+          const playback = video.play();
+          if (playback && typeof playback.catch === "function") playback.catch(() => {});
+        } else {
+          video.pause();
+        }
+      } catch (_) {}
+      updateMediaGate(media, video, "video");
+    };
+    try {
+      setTimeout(finish, 0);
+    } catch (_) {
+      finish();
+    }
+  }
+
   function markGesture(event) {
     if (!event) return;
     const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
@@ -2996,11 +3439,13 @@ shreddit-post:has(+ .rddtwnd-actions),
     if (blocked) {
       if (hasIntent(video)) {
         diag.media.allowed += 1;
+        updateMediaGate(media, video, "video");
       } else {
         diag.media.blocked += 1;
         try {
           video.pause();
         } catch (_) {}
+        updateMediaGate(media, video, "video");
       }
       return;
     }
@@ -3040,10 +3485,22 @@ shreddit-post:has(+ .rddtwnd-actions),
     };
     media.videos.set(video, record);
     const mark = () => markIntent(video);
-    for (const name of ["pointerdown", "mousedown", "touchstart", "click", "keydown"]) {
+    for (const name of ["pointerdown", "mousedown", "touchstart", "keydown"]) {
       record.handlers.push([name, mark]);
       try {
         video.addEventListener(name, mark, true);
+      } catch (_) {}
+    }
+    const toggle = (event) => onVideoClick(event, video, media);
+    record.handlers.push(["click", toggle]);
+    try {
+      video.addEventListener("click", toggle, true);
+    } catch (_) {}
+    const syncGate = () => updateMediaGate(media, video, "video");
+    for (const name of ["play", "pause", "ended", "loadedmetadata"]) {
+      record.handlers.push([name, syncGate]);
+      try {
+        video.addEventListener(name, syncGate, true);
       } catch (_) {}
     }
     // Play is handled by the capture listeners, which also see videos this
@@ -3074,6 +3531,7 @@ shreddit-post:has(+ .rddtwnd-actions),
           diag.media.pausedByPolicy += 1;
         }
       } catch (_) {}
+      updateMediaGate(media, video, "video");
       return;
     }
     const wasBlocked = record.wasBlocked;
@@ -3106,6 +3564,7 @@ shreddit-post:has(+ .rddtwnd-actions),
           if (playback && typeof playback.catch === "function") playback.catch(() => {});
         } catch (_) {}
       }
+      updateMediaGate(media, video, "video");
       return;
     }
     if (hasIntent(video)) {
@@ -3126,6 +3585,7 @@ shreddit-post:has(+ .rddtwnd-actions),
       } catch (_) {}
       record.weMuted = false;
     }
+    updateMediaGate(media, video, "video");
   }
 
   function isGifSource(src) {
@@ -3157,6 +3617,17 @@ shreddit-post:has(+ .rddtwnd-actions),
     } catch (_) {}
   }
 
+  function pauseGifSource(img, record) {
+    if (!record || !record.hasPreview) return;
+    record.active = true;
+    try {
+      if (img.setAttribute) {
+        img.setAttribute("src", record.preview);
+        img.setAttribute("data-rddtwnd-gif", "static");
+      }
+    } catch (_) {}
+  }
+
   function applyGifPolicy(img, settings, media) {
     const record = media.gifs.get(img);
     if (record && record.clicked) return;
@@ -3164,13 +3635,9 @@ shreddit-post:has(+ .rddtwnd-actions),
     if (!record && !isGifSource(src)) return;
     if (!settings.autoplay_gifs) {
       if (record) {
-        if (!record.active) {
-          record.active = true;
-          try {
-            img.setAttribute("data-rddtwnd-gif", "static");
-            img.setAttribute("src", record.preview);
-          } catch (_) {}
-        }
+        if (!record.hasPreview) return;
+        if (!record.active) pauseGifSource(img, record);
+        updateMediaGate(media, img, "gif");
         return;
       }
       const preview = staticPreviewFor(img);
@@ -3185,11 +3652,18 @@ shreddit-post:has(+ .rddtwnd-actions),
         preview,
         active: true,
         clicked: false,
+        hasPreview: true,
         onClick: null,
       };
-      fresh.onClick = () => {
+      fresh.onClick = (event) => {
+        if (event) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
         fresh.clicked = true;
-        restoreGifSource(img, fresh);
+        if (fresh.active) restoreGifSource(img, fresh);
+        else pauseGifSource(img, fresh);
+        updateMediaGate(media, img, "gif");
       };
       media.gifs.set(img, fresh);
       try {
@@ -3197,12 +3671,14 @@ shreddit-post:has(+ .rddtwnd-actions),
         img.setAttribute("src", preview);
         img.addEventListener("click", fresh.onClick, true);
       } catch (_) {}
+      updateMediaGate(media, img, "gif");
       return;
     }
     if (record) restoreGifSource(img, record);
     try {
       if (img.removeAttribute) img.removeAttribute("data-rddtwnd-gif");
     } catch (_) {}
+    updateMediaGate(media, img, "gif");
   }
 
   function applyMediaPolicy(settings, scope) {
@@ -3216,6 +3692,8 @@ shreddit-post:has(+ .rddtwnd-actions),
         applyVideoPolicy(node, settings, media);
       } else if (node.tagName === "IMG") {
         applyGifPolicy(node, settings, media);
+      } else if (node.tagName === "SHREDDIT-POST") {
+        hideNativeActionsInRoot(node.shadowRoot || shadowHosts.get(node));
       }
     });
   }
@@ -3223,6 +3701,18 @@ shreddit-post:has(+ .rddtwnd-actions),
   function restoreAllMedia() {
     const media = state.media;
     if (!media) return;
+    for (const target of Array.from(media.gates.keys())) removeMediaGate(media, target);
+    if (media.gateHandlers) {
+      try {
+        window.removeEventListener("scroll", media.gateHandlers.update, true);
+        window.removeEventListener("resize", media.gateHandlers.update, true);
+      } catch (_) {}
+    }
+    if (media.gateFrame) {
+      try {
+        cancelAnimationFrame(media.gateFrame);
+      } catch (_) {}
+    }
     if (media.onGesture) {
       for (const name of ["pointerdown", "mousedown", "touchstart", "click", "keydown"]) {
         try {
@@ -3256,6 +3746,9 @@ shreddit-post:has(+ .rddtwnd-actions),
       for (const [name, handler] of record.handlers || []) {
         try {
           video.removeEventListener(name, handler, true);
+        } catch (_) {}
+        try {
+          video.removeEventListener(name, handler, false);
         } catch (_) {}
       }
       if (record.onPlay) {
@@ -3567,7 +4060,7 @@ shreddit-post:has(+ .rddtwnd-actions),
       }
       const type = node.getAttribute("post-type");
       if (type) bump(postTypes, type.slice(0, 24));
-      if (promotedMarker(attrMap(node))) promotedPostsLeft += 1;
+      if (isAdPost(node, state.settings || {})) promotedPostsLeft += 1;
     }
     const removed = {};
     for (const record of state.removed) bump(removed, record.reason);
@@ -3646,6 +4139,9 @@ shreddit-post:has(+ .rddtwnd-actions),
       cssCustomProperties,
       promotedMarker,
       recommendedMarker,
+      headerLabelText,
+      headerHasAdLabel,
+      postContainerShape,
       isAwardControl,
       isNoiseControl,
       railHeadingKind,

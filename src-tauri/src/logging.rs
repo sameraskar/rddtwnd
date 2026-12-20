@@ -200,7 +200,13 @@ fn timestamp_utc(seconds: u64) -> String {
 
 /// Masks what should never leave the machine in a support log: emails, long
 /// tokens, URL query strings and the Windows user name inside a profile path.
+/// Skin diagnostics records are rebuilt from an allowlist of counters, flags
+/// and tag names, so a record is readable while tokens, cookies and full URLs
+/// can never pass through.
 pub fn redact(text: &str) -> String {
+    if let Some(cleaned) = redact_skin_diagnostics(text) {
+        return cleaned;
+    }
     let mut out = String::with_capacity(text.len());
     for word in text.split_inclusive(char::is_whitespace) {
         let (body, tail) = match word.char_indices().find(|(_, c)| c.is_whitespace()) {
@@ -211,6 +217,130 @@ pub fn redact(text: &str) -> String {
         out.push_str(tail);
     }
     out
+}
+
+const DIAGNOSTIC_COUNTERS: &[&str] = &[
+    "posts",
+    "adElementsLeft",
+    "promotedPostsLeft",
+    "declined",
+];
+const DIAGNOSTIC_FLAGS: &[&str] = &["hidePromoted"];
+const DIAGNOSTIC_MAPS: &[&str] = &["adTags", "adAttrs", "adSlots", "postTypes", "removed"];
+const MEDIA_COUNTERS: &[&str] = &[
+    "videos",
+    "playing",
+    "gifImages",
+    "pausedByPolicy",
+    "playEvents",
+    "blocked",
+    "allowed",
+    "shadowRoots",
+    "gates",
+];
+
+fn redact_skin_diagnostics(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("skin diagnostics ")?;
+    let value: serde_json::Value = serde_json::from_str(rest).ok()?;
+    let object = value.as_object()?;
+    let mut out = serde_json::Map::new();
+    for (key, value) in object {
+        let name = key.as_str();
+        if DIAGNOSTIC_COUNTERS.contains(&name) {
+            if let Some(count) = value.as_u64() {
+                out.insert(key.clone(), serde_json::Value::from(count));
+            }
+            continue;
+        }
+        if DIAGNOSTIC_FLAGS.contains(&name) {
+            if let Some(flag) = value.as_bool() {
+                out.insert(key.clone(), serde_json::Value::Bool(flag));
+            }
+            continue;
+        }
+        if DIAGNOSTIC_MAPS.contains(&name) {
+            if let Some(map) = safe_named_counts(value) {
+                out.insert(key.clone(), map);
+            }
+            continue;
+        }
+        if name == "path" {
+            if let Some(path) = value.as_str().and_then(safe_diagnostic_path) {
+                out.insert(key.clone(), serde_json::Value::String(path));
+            }
+            continue;
+        }
+        if name == "frame" {
+            if let Some(frame) = value
+                .as_str()
+                .filter(|frame| *frame == "top" || *frame == "sub")
+            {
+                out.insert(key.clone(), serde_json::Value::String(frame.to_string()));
+            }
+            continue;
+        }
+        if name == "media" {
+            if let Some(object) = value.as_object() {
+                let mut media = serde_json::Map::new();
+                for (media_key, media_value) in object {
+                    let media_name = media_key.as_str();
+                    if MEDIA_COUNTERS.contains(&media_name) {
+                        if let Some(count) = media_value.as_u64() {
+                            media.insert(media_key.clone(), serde_json::Value::from(count));
+                        }
+                    } else if media_name == "autoplayVideos" || media_name == "autoplayGifs" {
+                        if let Some(flag) = media_value.as_bool() {
+                            media.insert(media_key.clone(), serde_json::Value::Bool(flag));
+                        }
+                    }
+                }
+                out.insert(key.clone(), serde_json::Value::Object(media));
+            }
+        }
+    }
+    Some(format!("skin diagnostics {}", serde_json::Value::Object(out)))
+}
+
+fn safe_diagnostic_path(value: &str) -> Option<String> {
+    if !value.starts_with('/') || value.starts_with("//") {
+        return None;
+    }
+    let path = value.split(['?', '#']).next().unwrap_or("");
+    if path.is_empty() || path.len() > 160 {
+        return None;
+    }
+    if !path
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | '~' | '%'))
+    {
+        return None;
+    }
+    Some(path.to_string())
+}
+
+fn safe_named_counts(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let object = value.as_object()?;
+    let mut out = serde_json::Map::new();
+    for (key, count) in object {
+        if !safe_named_count_key(key.as_str()) {
+            continue;
+        }
+        if let Some(count) = count.as_u64() {
+            out.insert(key.clone(), serde_json::Value::from(count));
+            if out.len() >= 12 {
+                break;
+            }
+        }
+    }
+    Some(serde_json::Value::Object(out))
+}
+
+fn safe_named_count_key(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 48
+        && name.chars().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_')
+        })
 }
 
 fn redact_word(word: &str) -> String {
@@ -330,6 +460,59 @@ mod tests {
             redact("open https://reddit.com/library"),
             "open https://reddit.com/library"
         );
+    }
+
+    #[test]
+    fn redaction_keeps_skin_diagnostics_counters_and_tag_names() {
+        let line = r#"skin diagnostics {"path":"/r/rust/new/","frame":"top","posts":12,"adTags":{"shreddit-ad-post":2,"shreddit-promoted-card":1},"adAttrs":{"data-promoted":1},"removed":{"promoted":2,"promoted-header":1},"declined":1,"hidePromoted":true,"media":{"videos":3,"playing":0,"gifImages":1,"autoplayVideos":false,"pausedByPolicy":2,"playEvents":5}}"#;
+        let clean = redact(line);
+        assert!(
+            clean.starts_with("skin diagnostics {"),
+            "diagnostics stay readable: {clean}"
+        );
+        assert!(!clean.contains("[redacted]"), "{clean}");
+        let parsed: serde_json::Value =
+            serde_json::from_str(clean.strip_prefix("skin diagnostics ").unwrap())
+                .expect("sanitized diagnostics stay JSON");
+        assert_eq!(parsed["path"], "/r/rust/new/");
+        assert_eq!(parsed["posts"], 12);
+        assert_eq!(parsed["adTags"]["shreddit-ad-post"], 2);
+        assert_eq!(parsed["adAttrs"]["data-promoted"], 1);
+        assert_eq!(parsed["removed"]["promoted-header"], 1);
+        assert_eq!(parsed["declined"], 1);
+        assert_eq!(parsed["hidePromoted"], true);
+        assert_eq!(parsed["media"]["pausedByPolicy"], 2);
+        assert_eq!(parsed["media"]["gifImages"], 1);
+        assert_eq!(parsed["media"]["autoplayVideos"], false);
+    }
+
+    #[test]
+    fn redaction_drops_tokens_cookies_and_full_urls_in_skin_diagnostics() {
+        let line = r#"skin diagnostics {"path":"/r/rust/?token=abc123def456ghi789","posts":3,"token":"ghp_0123456789abcdefghijklmnop","cookie":"session=abc123def456ghi789","url":"https://www.reddit.com/r/rust/comments/abc123def456/","adTags":{"ghp_0123456789abcdefghijklmnop":1,"shreddit-ad-post":1},"media":{"videos":2,"note":"https://evil.example/x"}}"#;
+        let clean = redact(line);
+        assert!(!clean.contains("abc123def456ghi789"), "{clean}");
+        assert!(!clean.contains("ghp_0123456789abcdefghijklmnop"), "{clean}");
+        assert!(!clean.contains("https://"), "{clean}");
+        assert!(!clean.contains("session="), "{clean}");
+        let parsed: serde_json::Value =
+            serde_json::from_str(clean.strip_prefix("skin diagnostics ").unwrap())
+                .expect("sanitized diagnostics stay JSON");
+        assert_eq!(parsed["path"], "/r/rust/");
+        assert!(parsed.get("token").is_none());
+        assert!(parsed.get("cookie").is_none());
+        assert!(parsed.get("url").is_none());
+        assert!(parsed["adTags"].get("ghp_0123456789abcdefghijklmnop").is_none());
+        assert_eq!(parsed["adTags"]["shreddit-ad-post"], 1);
+        assert!(parsed["media"].get("note").is_none());
+        assert_eq!(parsed["media"]["videos"], 2);
+    }
+
+    #[test]
+    fn malformed_skin_diagnostics_falls_back_to_word_redaction() {
+        let line = "skin diagnostics notjson {\"token\":\"ghp_0123456789abcdefghijklmnop\"}";
+        let clean = redact(line);
+        assert!(!clean.contains("ghp_0123456789abcdefghijklmnop"), "{clean}");
+        assert!(clean.contains("[redacted]"), "{clean}");
     }
 
     #[test]
