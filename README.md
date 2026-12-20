@@ -5,9 +5,9 @@ by or connected to Reddit. It does not use Reddit artwork, logos or brand
 assets. The name RddtWnd is a placeholder.
 
 RddtWnd shows reddit.com in its own window using Tauri 2 and the WebView2
-runtime that ships with Windows 10 and 11. It adds a fast Relay and Boost
-inspired skin, portrait mode, recent first sorting, media autoplay controls and
-a local settings window.
+runtime that ships with Windows 10 and 11. It adds a fast card skin, portrait
+mode, recent first sorting, media autoplay controls and a local settings
+window.
 
 ## What it does
 
@@ -17,10 +17,10 @@ a local settings window.
   stores your password.
 - Keeps the window on reddit.com and its subdomains, plus redditstatic.com and
   redd.it for media. Every other origin opens in the default browser.
-- Denies microphone, camera, notifications, geolocation and clipboard reads.
-  Nothing is granted silently.
-- Applies the Relay skin: card layouts (List, Small card, Cards fixed height,
-  Cards full height, Gallery, Two columns), compact thread view with depth bars
+- Denies every WebView2 permission request, microphone, camera, notifications,
+  geolocation and clipboard reads included. Nothing is granted silently.
+- Applies the card skin: card layouts (List, Small card, Large card fixed
+  height, Large card full height, Gallery, Two columns), compact thread view with depth bars
   and next/previous root comment navigation, a quick subreddit switcher,
   theme choices (Follow Reddit, Light, Night, OLED), one accent colour, title
   and comment size scales and a left handed layout.
@@ -37,10 +37,13 @@ a local settings window.
   exposes a static preview attribute on the element.
 - Portrait mode resizes the window to a narrow 460 x 920 pane, remembers the
   previous bounds and can stay on top.
-- Tray menu: Open RddtWnd, Portrait mode, Recent first, Settings, Screenshot,
-  Keep ready, Start with Windows, downloads folder, zoom levels, automatic
-  update checks, download complete dialog, Save log for support, Destroy now
-  and Quit.
+- Tray menu: Open RddtWnd, Portrait mode, Recent first, View type, Settings,
+  Screenshot, Keep ready, Start with Windows, downloads folder, zoom levels,
+  automatic update checks, download complete dialog, Save log for support,
+  Destroy now and Quit.
+- View types switch live from settings, the tray menu and the portrait bottom
+  bar. Tray and settings changes persist; a choice made in the portrait bar
+  lasts for the current page session and a tray or settings change overrides it.
 - Settings window: a local page opened from the tray. Changes apply live to the
   Reddit window and save immediately to the config file. Every setting can also
   be edited by hand in `%LOCALAPPDATA%\com.samer.rddtwnd\config.json`.
@@ -116,8 +119,9 @@ data and cannot promise every ad surface is covered.
   `src-tauri/src/navigation.rs` (the single host allowlist).
 - Animated GIF images that Reddit renders without a static preview attribute
   stay animated; no canvas frame extraction is used.
-- The settings window and tray are the entry points. A floating portrait button
-  on the Reddit page and a settings entry inside the page are not included.
+- Portrait toggles from the tray, `Ctrl+Alt+P`, the `p` shortcut and the
+  floating Portrait button on the page. A settings entry inside the page is not
+  included; the settings window opens from the tray.
 - The NSIS installer is unsigned and the updater is not configured.
 - Windows only for now. Linux is deferred by the owner.
 - The skin is unofficial and must not ship Reddit artwork, logos or brand

@@ -1,4 +1,4 @@
-//! The Relay and Boost inspired skin.
+//! The card skin.
 //!
 //! The skin is one script registered with WebView2 to run on every new
 //! document before the page's own scripts, so there is no flash of stock

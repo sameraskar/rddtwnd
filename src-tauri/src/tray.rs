@@ -2,6 +2,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
+use crate::config::ViewType;
 use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
@@ -11,6 +12,15 @@ use crate::state::AppCore;
 use crate::{report, updater, windowing, zoom};
 
 const TRAY_ID: &str = "rddtwnd-tray";
+
+const VIEW_ITEMS: &[(&str, ViewType, &str)] = &[
+    ("list", ViewType::List, "List"),
+    ("small-card", ViewType::SmallCard, "Small card"),
+    ("large-card-fixed", ViewType::LargeCardFixed, "Large card (fixed height)"),
+    ("large-card-full", ViewType::LargeCardFull, "Large card (full height)"),
+    ("gallery", ViewType::Gallery, "Gallery"),
+    ("cards2", ViewType::Cards2, "Two columns"),
+];
 /// The tooltip RddtWnd carries when it has nothing to say.
 pub const DEFAULT_TOOLTIP: &str = "RddtWnd";
 
@@ -21,6 +31,8 @@ pub struct TrayHandles {
     pub download_dialog: Mutex<CheckMenuItem<Wry>>,
     pub portrait: Mutex<CheckMenuItem<Wry>>,
     pub recent: Mutex<CheckMenuItem<Wry>>,
+    /// One entry per view type, in menu order.
+    pub views: Mutex<Vec<(ViewType, CheckMenuItem<Wry>)>>,
     /// One entry per zoom step, in menu order: the factor and its check item.
     pub zoom: Mutex<Vec<(f64, CheckMenuItem<Wry>)>>,
 }
@@ -121,11 +133,28 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     }
     let zoom_menu = zoom_menu.build()?;
 
+    let mut view_items: Vec<(ViewType, CheckMenuItem<Wry>)> = Vec::new();
+    let mut view_menu = SubmenuBuilder::new(app, "View type");
+    for (key, view, label) in VIEW_ITEMS {
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("view-{key}"),
+            *label,
+            true,
+            config.skin.view == *view,
+            None::<&str>,
+        )?;
+        view_menu = view_menu.item(&item);
+        view_items.push((*view, item));
+    }
+    let view_menu = view_menu.build()?;
+
     let menu = MenuBuilder::new(app)
         .items(&[
             &open,
             &portrait,
             &recent,
+            &view_menu,
             &settings,
             &screenshot,
             &first_separator,
@@ -173,6 +202,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         download_dialog: Mutex::new(download_dialog),
         portrait: Mutex::new(portrait),
         recent: Mutex::new(recent),
+        views: Mutex::new(view_items),
         zoom: Mutex::new(zoom_items),
     });
     Ok(())
@@ -213,6 +243,22 @@ pub fn sync_zoom_checks(app: &AppHandle, factor: f64) {
     for (step, item) in items.iter() {
         if let Err(error) = item.set_checked(zoom::is_current(factor, *step)) {
             log::warn!("could not move a zoom checkmark: {error}");
+        }
+    }
+}
+
+/// Keeps the View type checkmark in step with the config, whether the change
+/// came from the tray, the settings window or a shortcut.
+pub fn sync_view_checks(app: &AppHandle, view: ViewType) {
+    let Some(handles) = app.try_state::<TrayHandles>() else {
+        return;
+    };
+    let Ok(items) = handles.views.lock() else {
+        return;
+    };
+    for (item_view, item) in items.iter() {
+        if let Err(error) = item.set_checked(*item_view == view) {
+            log::warn!("could not move a view checkmark: {error}");
         }
     }
 }
@@ -321,6 +367,16 @@ fn on_menu(app: &AppHandle, id: &str) {
                 tauri_plugin_opener::OpenerExt::opener(app).open_path(target, None::<&str>)
             {
                 log::warn!("could not open downloads folder: {error}");
+            }
+        }
+        id if id.starts_with("view-") => {
+            let wanted = VIEW_ITEMS
+                .iter()
+                .find(|(key, _, _)| format!("view-{key}") == id)
+                .map(|(_, view, _)| *view);
+            match wanted {
+                Some(view) => windowing::set_skin_view(app, view),
+                None => log::warn!("unknown view menu id {id}"),
             }
         }
         id if id.starts_with("zoom-") => {

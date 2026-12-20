@@ -12,17 +12,20 @@ windows-latest:
    installer that is uploaded as the run artifact
 
 Unit tests cover the navigation allowlist (including lookalike hosts and page
-action URLs), the permission decisions, the hotkey fallback order, the settings
-file and skin defaults, the settings patch rules and window label guard,
-portrait geometry, recent first URL mapping, the lifecycle state machine,
-download naming, log redaction and the click forwarding script.
+action URLs), the permission decisions for every request kind, the hotkey
+fallback order, the settings file and skin defaults, the settings patch rules
+and window label guard, portrait geometry, recent first URL mapping, the
+lifecycle state machine, download naming, log redaction and the click
+forwarding script.
 
 Toolchain free checks run before a commit:
 
 - `node --check src-tauri/skin/rddtwnd.js`
 - `node --check ui/settings.js`
 - Node stub smoke of `window.__rddtwnd.pure.recentUrl` and
-  `window.__rddtwnd.pure.mediaAllowed` plus apply disabled and destroy.
+  `window.__rddtwnd.pure.mediaAllowed`, portrait mode on and off, the portrait
+  bar view selector, the floating Portrait button, local and pushed view
+  overrides, apply disabled and destroy.
 
 Not verified locally: `cargo fmt --check`, `cargo clippy --all-targets -- -D
 warnings`, `cargo test` and `npx tauri build` run in CI only.

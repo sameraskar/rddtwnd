@@ -77,7 +77,7 @@ pub struct Config {
     pub dismissed_version: Option<String>,
     /// UTC timestamp of that Later answer.
     pub dismissed_at: Option<String>,
-    /// The Relay and Boost inspired skin and everything it draws.
+    /// The card skin and everything it draws.
     pub skin: SkinSettings,
     /// Post ids already read, newest last. Capped at `MAX_READ_POSTS`.
     pub read_post_ids: Vec<String>,
@@ -163,12 +163,11 @@ pub enum Theme {
 pub enum ViewType {
     List,
     SmallCard,
+    #[default]
     LargeCardFixed,
     LargeCardFull,
     Gallery,
     Cards2,
-    #[default]
-    LargeCardFixed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

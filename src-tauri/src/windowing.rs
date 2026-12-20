@@ -308,6 +308,13 @@ pub fn toggle_recent_first(app: &AppHandle) {
     tray::sync_recent_check(app, !was_on);
 }
 
+/// Switches the card view type from the tray or a menu, saving it and pushing
+/// it to the live page. The view menu checkmarks follow.
+pub fn set_skin_view(app: &AppHandle, view: crate::config::ViewType) {
+    change_config(app, |config| config.skin.view = view);
+    tray::sync_view_checks(app, view);
+}
+
 pub fn toggle_portrait(app: &AppHandle) {
     let active = app.state::<AppCore>().config_snapshot().portrait.active;
     set_portrait(app, !active);

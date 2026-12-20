@@ -150,6 +150,10 @@
     recentHooks: null,
     recentRedirect: null,
     media: null,
+    localView: null,
+    lastShellView: null,
+    waitingForBody: false,
+    feedObserver: null,
   };
 
   function tryFirst(root, selectorList) {
@@ -189,6 +193,7 @@
       } catch (_) {}
     }
     state.observers = [];
+    state.feedObserver = null;
   }
 
   function byId(id) {
@@ -780,6 +785,7 @@
     removeById("rddtwnd-switcher-trigger");
     removeById("rddtwnd-thread-nav");
     removeById("rddtwnd-portrait-bar");
+    removeById("rddtwnd-portrait-button");
     closeSwitcher();
     closeMedia();
     pauseActivePlayer();
@@ -1122,8 +1128,8 @@ shreddit-post:has(+ .rddtwnd-actions),
   color: #d29d22;
   border-color: #d29d22;
 }
-/* Views: Relay family (list, small card) and the Boost Cards 2.0 large media
-   card as the default desktop card. */
+/* Views: list and small card layouts, plus the large media two column card as
+   the default desktop card. */
 :root[data-rddtwnd="on"][data-rddtwnd-view="list"] shreddit-post,
 :root[data-rddtwnd="on"][data-rddtwnd-view="list"] [data-rddtwnd-card] {
   padding: 6px 10px;
@@ -1229,17 +1235,29 @@ shreddit-post:has(+ .rddtwnd-actions),
 :root[data-rddtwnd="on"] shreddit-comment[data-rddtwnd-op="on"] {
   background: color-mix(in srgb, var(--rddtwnd-accent) 12%, transparent);
 }
-/* Blur until click: NSFW and spoiler. */
+/* Blur until click: NSFW and spoiler. Spoiler titles, body text and media all
+   stay hidden until the post itself is revealed. */
 :root[data-rddtwnd="on"] [data-rddtwnd-blurred] img,
 :root[data-rddtwnd="on"] [data-rddtwnd-blurred] video,
 :root[data-rddtwnd="on"] [data-rddtwnd-blurred] shreddit-media-poster {
   filter: blur(24px);
   transition: filter 160ms ease-out;
 }
+:root[data-rddtwnd="on"] [data-rddtwnd-blurred] shreddit-title,
+:root[data-rddtwnd="on"] [data-rddtwnd-blurred] [slot="title"],
+:root[data-rddtwnd="on"] [data-rddtwnd-blurred] [slot="text-body"] {
+  filter: blur(8px);
+  user-select: none;
+  transition: filter 160ms ease-out;
+}
 :root[data-rddtwnd="on"] [data-rddtwnd-blurred].rddtwnd-revealed img,
 :root[data-rddtwnd="on"] [data-rddtwnd-blurred].rddtwnd-revealed video,
-:root[data-rddtwnd="on"] [data-rddtwnd-blurred].rddtwnd-revealed shreddit-media-poster {
+:root[data-rddtwnd="on"] [data-rddtwnd-blurred].rddtwnd-revealed shreddit-media-poster,
+:root[data-rddtwnd="on"] [data-rddtwnd-blurred].rddtwnd-revealed shreddit-title,
+:root[data-rddtwnd="on"] [data-rddtwnd-blurred].rddtwnd-revealed [slot="title"],
+:root[data-rddtwnd="on"] [data-rddtwnd-blurred].rddtwnd-revealed [slot="text-body"] {
   filter: none;
+  user-select: auto;
 }
 :root[data-rddtwnd="on"] shreddit-post.rddtwnd-reveal {
   position: relative;
@@ -1393,7 +1411,7 @@ shreddit-post:has(+ .rddtwnd-actions),
 .rddtwnd-thread-nav {
   position: fixed;
   right: 14px;
-  bottom: 18px;
+  bottom: 74px;
   z-index: 2147483644;
   display: flex;
   flex-direction: column;
@@ -1469,6 +1487,50 @@ shreddit-post:has(+ .rddtwnd-actions),
 }
 .rddtwnd-portrait-bar button:focus-visible {
   outline: 2px solid var(--rddtwnd-accent);
+}
+.rddtwnd-portrait-bar select {
+  appearance: auto;
+  background: var(--rddtwnd-surface);
+  color: var(--rddtwnd-text);
+  border: 1px solid var(--rddtwnd-border);
+  border-radius: 10px;
+  min-width: 96px;
+  min-height: 44px;
+  padding: 0 6px;
+  font: 500 11px/1.2 "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+.rddtwnd-portrait-bar select:focus-visible {
+  outline: 2px solid var(--rddtwnd-accent);
+}
+.rddtwnd-portrait-button {
+  position: fixed;
+  right: 14px;
+  bottom: 18px;
+  z-index: 2147483644;
+  min-height: 44px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--rddtwnd-border);
+  background: var(--rddtwnd-surface);
+  color: var(--rddtwnd-text);
+  font: 600 13px/1.2 "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+.rddtwnd-portrait-button:hover {
+  border-color: var(--rddtwnd-accent);
+}
+.rddtwnd-portrait-button:focus-visible {
+  outline: 2px solid var(--rddtwnd-accent);
+  outline-offset: 2px;
+}
+:root[data-rddtwnd-left-handed="on"] .rddtwnd-portrait-button {
+  right: auto;
+  left: 14px;
+}
+:root[data-rddtwnd-portrait="on"] .rddtwnd-portrait-button {
+  display: none;
 }
 @media (prefers-reduced-motion: reduce) {
   :root[data-rddtwnd="on"] * {
@@ -1742,10 +1804,13 @@ shreddit-post:has(+ .rddtwnd-actions),
     }
     const nsfw = (post.getAttribute("nsfw") || post.getAttribute("is-nsfw") || "").toLowerCase() === "true";
     const spoiler = (post.getAttribute("spoiler") || post.getAttribute("is-spoiler") || "").toLowerCase() === "true";
-    if (settings.nsfw_blur && (nsfw || spoiler)) {
+    post.classList.remove("rddtwnd-reveal", "rddtwnd-revealed");
+    post.removeAttribute("data-rddtwnd-blurred");
+    post.removeAttribute("data-rddtwnd-label");
+    if (spoiler || (nsfw && settings.nsfw_blur)) {
       post.classList.add("rddtwnd-reveal");
-      post.setAttribute("data-rddtwnd-blurred", nsfw ? "nsfw" : "spoiler");
-      post.setAttribute("data-rddtwnd-label", (nsfw ? "NSFW" : "Spoiler") + ", click to show");
+      post.setAttribute("data-rddtwnd-blurred", spoiler ? "spoiler" : "nsfw");
+      post.setAttribute("data-rddtwnd-label", (spoiler ? "Spoiler" : "NSFW") + ", click to show");
     }
     applyPostStates(post);
   }
@@ -1875,7 +1940,7 @@ shreddit-post:has(+ .rddtwnd-actions),
   }
 
   function observeFeed() {
-    stopObservers();
+    if (state.feedObserver) return;
     const observer = new MutationObserver((mutations) => {
       const settings = state.settings;
       if (!settings || !settings.enabled) return;
@@ -1899,6 +1964,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     });
     observer.observe(document.body, { childList: true, subtree: true });
     state.observers.push(observer);
+    state.feedObserver = observer;
   }
 
   function currentSortPath() {
@@ -2200,6 +2266,25 @@ shreddit-post:has(+ .rddtwnd-actions),
     if (count) count.textContent = "Thread " + (index + 1) + " of " + threads.length;
   }
 
+  const VIEW_OPTIONS = [
+    ["list", "List"],
+    ["small_card", "Small card"],
+    ["large_card_fixed", "Large card (fixed)"],
+    ["large_card_full", "Large card (full)"],
+    ["gallery", "Gallery"],
+    ["cards2", "Two columns"],
+  ];
+
+  function setLocalView(view) {
+    const settings = state.settings;
+    if (!settings || !VIEW_OPTIONS.some(([value]) => value === view)) return;
+    state.localView = view;
+    settings.view = view;
+    writeFlags(settings);
+    writeStyle(settings);
+    for (const post of allPosts()) post.setAttribute("data-rddtwnd-card", view);
+  }
+
   function ensurePortraitBar(settings) {
     const existing = byId("rddtwnd-portrait-bar");
     if (!settings.portrait) {
@@ -2232,7 +2317,39 @@ shreddit-post:has(+ .rddtwnd-actions),
       });
       bar.appendChild(button);
     }
+    const view = document.createElement("select");
+    view.id = "rddtwnd-portrait-view";
+    view.setAttribute("aria-label", "View type");
+    view.title = "View type";
+    for (const [value, label] of VIEW_OPTIONS) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      view.appendChild(option);
+    }
+    view.value = settings.view;
+    view.addEventListener("change", () => setLocalView(view.value));
+    bar.appendChild(view);
     document.body.appendChild(bar);
+  }
+
+  function ensurePortraitButton(settings) {
+    const existing = byId("rddtwnd-portrait-button");
+    if (!settings.enabled || settings.portrait) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing || !document.body) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = "rddtwnd-portrait-button";
+    button.className = "rddtwnd-portrait-button";
+    button.setAttribute("data-rddtwnd", "ui");
+    button.textContent = "Portrait";
+    button.title = "Switch to portrait mode (Ctrl+Alt+P)";
+    button.setAttribute("aria-label", "Switch to portrait mode");
+    button.addEventListener("click", () => sendPageAction("portrait"));
+    document.body.appendChild(button);
   }
 
   // The single entry point the shell calls with fresh settings. Startup state
@@ -2241,6 +2358,15 @@ shreddit-post:has(+ .rddtwnd-actions),
     const source = payload && payload.settings ? payload.settings : payload;
     const settings = setup(source);
     settings.portrait = Boolean(payload && payload.portrait);
+    // A view picked from the portrait bar lives for this page session. A view
+    // pushed from settings or the tray differs from the last pushed value and
+    // replaces it, while unrelated pushes (portrait, read state) keep it.
+    const incomingView = settings.view;
+    if (state.lastShellView === null || incomingView !== state.lastShellView) {
+      state.lastShellView = incomingView;
+      state.localView = incomingView;
+    }
+    if (state.localView) settings.view = state.localView;
     state.settings = settings;
     state.portrait = settings.portrait;
     const readIds = payload && Array.isArray(payload.read_ids) ? payload.read_ids : [];
@@ -2262,19 +2388,33 @@ shreddit-post:has(+ .rddtwnd-actions),
     // own chrome is rebuilt from scratch on every apply. At document-created
     // time there is no body yet, so the DOM work waits for it.
     clearChrome();
+    removeById("rddtwnd-portrait-bar");
+    removeById("rddtwnd-switcher-trigger");
+    removeById("rddtwnd-portrait-button");
     state.processed = new WeakSet();
     const finishApply = () => {
+      const latest = state.settings;
+      if (!latest || !latest.enabled) return;
       scan();
-      ensurePortraitBar(settings);
-      ensureSwitcherTrigger(settings);
-      if (!state.observers.length && document.body) {
+      ensurePortraitBar(latest);
+      ensureSwitcherTrigger(latest);
+      ensurePortraitButton(latest);
+      if (!state.feedObserver && document.body) {
         observeFeed();
       }
     };
     if (document.body) {
       finishApply();
-    } else {
-      document.addEventListener("DOMContentLoaded", finishApply, { once: true });
+    } else if (!state.waitingForBody) {
+      state.waitingForBody = true;
+      document.addEventListener(
+        "DOMContentLoaded",
+        () => {
+          state.waitingForBody = false;
+          finishApply();
+        },
+        { once: true }
+      );
     }
   }
 
@@ -2506,12 +2646,11 @@ shreddit-post:has(+ .rddtwnd-actions),
 
   function markIntent(video) {
     if (!video) return;
-    mediaStore().intent.set(video, Date.now());
+    mediaStore().intent.set(video, true);
   }
 
   function hasIntent(video) {
-    const at = mediaStore().intent.get(video) || 0;
-    return Date.now() - at < 4000;
+    return mediaStore().intent.get(video) === true;
   }
 
   function markGesture(event) {
@@ -2525,11 +2664,10 @@ shreddit-post:has(+ .rddtwnd-actions),
       }
       const tag = node.tagName || "";
       const container =
-        tag === "SHREDDIT-POST" ||
-        tag === "ARTICLE" ||
         tag.indexOf("PLAYER") !== -1 ||
         tag.indexOf("MEDIA") !== -1 ||
-        Boolean(node.shadowRoot);
+        Boolean(node.shadowRoot) ||
+        (node.getAttribute && node.getAttribute("slot") === "post-media-container");
       if (!container) continue;
       const videos = collectDeepVideos(node);
       if (videos.length) {
@@ -2791,11 +2929,13 @@ shreddit-post:has(+ .rddtwnd-actions),
         } catch (_) {}
       }
     }
+    const dropped = new Set(media.observers);
     for (const observer of media.observers) {
       try {
         observer.disconnect();
       } catch (_) {}
     }
+    state.observers = state.observers.filter((observer) => !dropped.has(observer));
     for (const [video, record] of media.videos) {
       try {
         if (video.removeAttribute) video.removeAttribute("data-rddtwnd-autoplay");

@@ -4,13 +4,16 @@ All notable changes to RddtWnd are listed here.
 
 ## Unreleased
 
-- Added the Relay inspired skin with a settings model, card layouts, themes,
+- Added the card skin with a settings model, card layouts, themes,
   accent colour, type scales, left handed mode, filters, read post hiding and
-  NSFW blur.
+  NSFW blur. Spoiler posts always blur their text and media until clicked.
+- Every WebView2 permission request is denied, including unknown kinds.
 - Added removal rules for promoted posts, recommended blocks, rail clutter,
   award and noise controls and open in app links.
 - Added portrait mode with remembered bounds, always on top option, tray item,
-  `Ctrl+Alt+P` and the `p` shortcut.
+  `Ctrl+Alt+P`, the `p` shortcut and a floating Portrait button.
+- Added live view type switching from settings, the tray and the portrait
+  bottom bar, plus keyboard shortcuts for feed navigation and actions.
 - Added Recent first URL mapping for home, subreddit, popular, all, combined,
   search and custom feeds, with a WebView2 navigation hook, tray toggle and
   in-page history hook.

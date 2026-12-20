@@ -169,6 +169,7 @@ fn sync_tray_checks(app: &AppHandle) {
     if let Ok(item) = handles.update_checks.lock() {
         let _ = item.set_checked(current.update_check_enabled);
     }
+    crate::tray::sync_view_checks(app, current.skin.view);
 }
 
 /// Opens the settings window, or brings the existing one to the front.
@@ -211,6 +212,8 @@ pub fn update_settings(
     patch: SettingsPatch,
 ) -> Result<SettingsView, String> {
     guard(&window)?;
+    let mut probe = app.state::<AppCore>().config_snapshot();
+    apply_patch(&mut probe, &patch)?;
     if let Some(wanted) = patch.start_with_windows {
         let current = app.state::<AppCore>().config_snapshot().start_with_windows;
         if wanted != current {
