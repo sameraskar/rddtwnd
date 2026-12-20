@@ -338,6 +338,7 @@ fn safe_named_counts(value: &serde_json::Value) -> Option<serde_json::Value> {
 fn safe_named_count_key(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 48
+        && !looks_like_secret(name)
         && name.chars().all(|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_')
         })
@@ -480,10 +481,10 @@ mod tests {
         assert_eq!(parsed["adAttrs"]["data-promoted"], 1);
         assert_eq!(parsed["removed"]["promoted-header"], 1);
         assert_eq!(parsed["declined"], 1);
-        assert_eq!(parsed["hidePromoted"], true);
+        assert_eq!(parsed["hidePromoted"].as_bool(), Some(true));
         assert_eq!(parsed["media"]["pausedByPolicy"], 2);
         assert_eq!(parsed["media"]["gifImages"], 1);
-        assert_eq!(parsed["media"]["autoplayVideos"], false);
+        assert_eq!(parsed["media"]["autoplayVideos"].as_bool(), Some(false));
     }
 
     #[test]
