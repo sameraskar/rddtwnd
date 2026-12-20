@@ -159,6 +159,23 @@
     feedObserver: null,
   };
 
+  // Counters and the queue behind takeDiagnostics. Nothing here is page
+  // content: only counts, element names, attribute names and the path.
+  const diag = {
+    declined: 0,
+    queue: [],
+    last: "",
+    timer: null,
+    emitted: 0,
+    media: {
+      pausedByPolicy: 0,
+      playEvents: 0,
+      blocked: 0,
+      allowed: 0,
+      shadowRoots: 0,
+    },
+  };
+
   function tryFirst(root, selectorList) {
     for (const selector of selectorList) {
       try {
@@ -276,6 +293,12 @@
     if (hasBooleanMarker(map, booleanMarkers)) return true;
     for (const key of ["ad-id", "ad_id", "data-ad-id", "adserverimpressionid"]) {
       if (truthyMarker(map[key])) return true;
+    }
+    // Any attribute whose name says promoted or sponsored, but only when it is
+    // a plain flag. A text value such as a label must never mark a post.
+    for (const key of Object.keys(map)) {
+      if (!/(^|[-_])(promoted|sponsored)([-_]|$)/.test(key)) continue;
+      if (["", "true", "1", "yes"].includes(String(map[key]).toLowerCase().trim())) return true;
     }
     const type = normalizeText(map["post-type"] || map["post_type"] || map["data-type"]);
     return ["promoted", "sponsored", "ad", "advertisement", "promo"].includes(type);
@@ -427,11 +450,28 @@
     }
   }
 
-  function removeFeedNode(node, reason) {
+  // True when a node holds at most one post element and no comment or form.
+  function holdsOnlyOnePost(node) {
+    try {
+      if (node.querySelectorAll(SELECTORS.post.join(",")).length > 1) return false;
+      return !node.querySelector("shreddit-comment, div.comment, form, textarea");
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function removeFeedNode(node, reason, adPost) {
     if (!node || node.nodeType !== 1 || !node.parentNode) return false;
     const settings = state.settings;
     if (!settings || !settings.enabled) return false;
-    if (containsNormalPost(node, settings)) return false;
+    if (containsNormalPost(node, settings)) {
+      // An element named as an ad post holds the ad itself, which Reddit may
+      // render through one nested post element. That one is still the ad.
+      if (!(adPost && holdsOnlyOnePost(node))) {
+        diag.declined += 1;
+        return false;
+      }
+    }
     const chrome = state.chrome.get(node);
     if (chrome) {
       if (chrome.header && chrome.header.parentNode) chrome.header.remove();
@@ -624,6 +664,37 @@
     } catch (_) {}
   }
 
+  // Elements Reddit names as ads. The tag name is split at dashes and one of
+  // the parts must be ad, ads, promoted, sponsored or advertisement, so
+  // shreddit-ad-post and shreddit-post-ad match and header, load or thread do
+  // not. A dated list of exact tags missed new names; this follows the naming.
+  const AD_TAG_WORD = /(^|-)(ad|ads|adid|promoted|sponsored|advertisement)(-|$)/i;
+
+  function isAdTagName(tagName) {
+    const tag = String(tagName || "").toLowerCase();
+    return tag.indexOf("-") !== -1 && AD_TAG_WORD.test(tag);
+  }
+
+  function removeAdElement(node) {
+    const parts = node.tagName.toLowerCase().split("-");
+    if (parts.includes("post")) return removeFeedNode(node, "promoted", true);
+    return hideStaticNode(node, "promoted-ad");
+  }
+
+  function removeAdTags(root) {
+    if (!root || root.nodeType !== 1) return;
+    let nodes = [];
+    try {
+      nodes = Array.from(root.querySelectorAll("*"));
+    } catch (_) {
+      return;
+    }
+    for (const node of nodes) {
+      if (!isAdTagName(node.tagName) || node.hasAttribute("data-rddtwnd")) continue;
+      removeAdElement(node);
+    }
+  }
+
   function applyRemovalToRoot(root, settings) {
     if (!root || root.nodeType !== 1 || !root.isConnected) return;
     if (root.hasAttribute("data-rddtwnd")) return;
@@ -635,6 +706,10 @@
     const visit = (node) => {
       if (!node || node.nodeType !== 1 || node.hasAttribute("data-rddtwnd")) return;
       const matchesAny = (list) => list.some((selector) => safeMatches(node, selector));
+      if (settings.hide_promoted && isAdTagName(node.tagName)) {
+        removeAdElement(node);
+        return;
+      }
       if (settings.hide_promoted && matchesAny(SELECTORS.removal.promotedTags)) {
         removeFeedNode(node, "promoted");
         return;
@@ -657,6 +732,7 @@
         for (const node of Array.from(root.querySelectorAll(selector))) visit(node);
       }
     } catch (_) {}
+    if (settings.hide_promoted) removeAdTags(root);
     if (settings.hide_promoted || settings.hide_rail_clutter) {
       hideRailHeadings(root, settings);
     }
@@ -665,6 +741,7 @@
 
   function applyRemovals(settings) {
     resetRemovalMarks();
+    diag.declined = 0;
     const hidePromoted = settings.hide_promoted !== false;
     const hideClutter = settings.hide_rail_clutter !== false;
     const hideRecommended = settings.hide_recommended !== false;
@@ -691,6 +768,7 @@
         } catch (_) {}
       }
       hideAll(SELECTORS.removal.adBoxes, "promoted-ad");
+      removeAdTags(document.body || document.documentElement);
     }
     if (hideClutter) hideAll(SELECTORS.removal.clutterBoxes, "rail-clutter");
     for (const post of allPosts()) {
@@ -1934,6 +2012,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     }
     applyMediaPolicy(settings);
     ensureThreadNav();
+    noteDiagnostics();
   }
 
   // One pass per animation frame over the nodes Reddit actually added. A
@@ -2012,6 +2091,7 @@ shreddit-post:has(+ .rddtwnd-actions),
       } catch (_) {}
     }
     ensureThreadNav();
+    noteDiagnostics();
   }
 
   function scheduleScan() {
@@ -2759,6 +2839,43 @@ shreddit-post:has(+ .rddtwnd-actions),
     return state.media;
   }
 
+  // Shadow roots by host, closed ones included. The hook below sees every root
+  // at the moment the page creates it, so a video the page builds inside a
+  // root that did not exist at scan time is still reached.
+  const shadowHosts = new WeakMap();
+
+  // The play event does not bubble out of a shadow root, so the capture
+  // listener sits on the document and on every root. A blocked autoplay is
+  // paused here at the moment it starts, whichever scan found the video.
+  function onPlayCapture(event) {
+    const video = event && event.target;
+    if (!video || video.tagName !== "VIDEO") return;
+    diag.media.playEvents += 1;
+    try {
+      onVideoPlay(video);
+    } catch (_) {}
+  }
+
+  function installShadowHook() {
+    if (window.__rddtwndShadowHook) return;
+    window.__rddtwndShadowHook = true;
+    try {
+      document.addEventListener("play", onPlayCapture, true);
+    } catch (_) {}
+    const proto = window.Element && window.Element.prototype;
+    if (!proto || typeof proto.attachShadow !== "function") return;
+    const original = proto.attachShadow;
+    proto.attachShadow = function () {
+      const root = original.apply(this, arguments);
+      try {
+        shadowHosts.set(this, root);
+        diag.media.shadowRoots += 1;
+        root.addEventListener("play", onPlayCapture, true);
+      } catch (_) {}
+      return root;
+    };
+  }
+
   function observeShadowRoot(shadowRoot, media) {
     if (!shadowRoot || media.shadowRoots.has(shadowRoot)) return;
     if (typeof MutationObserver !== "function") return;
@@ -2796,9 +2913,10 @@ shreddit-post:has(+ .rddtwnd-actions),
     }
     for (const node of nodes) {
       visit(node);
-      if (node.shadowRoot) {
-        observeShadowRoot(node.shadowRoot, media);
-        deepWalk(node.shadowRoot, visit);
+      const inner = node.shadowRoot || shadowHosts.get(node);
+      if (inner) {
+        observeShadowRoot(inner, media);
+        deepWalk(inner, visit);
       }
     }
   }
@@ -2837,10 +2955,13 @@ shreddit-post:has(+ .rddtwnd-actions),
         return;
       }
       const tag = node.tagName || "";
+      // Only a player or a media container counts. Any element with a shadow
+      // root used to count, which made a click on a vote button or a key press
+      // on a focused post mark that post's video as wanted.
       const container =
         tag.indexOf("PLAYER") !== -1 ||
         tag.indexOf("MEDIA") !== -1 ||
-        Boolean(node.shadowRoot) ||
+        tag.indexOf("VIDEO") !== -1 ||
         (node.getAttribute && node.getAttribute("slot") === "post-media-container");
       if (!container) continue;
       const videos = collectDeepVideos(node);
@@ -2864,22 +2985,26 @@ shreddit-post:has(+ .rddtwnd-actions),
 
   function onVideoPlay(video) {
     const settings = state.settings;
-    const media = state.media;
-    if (!settings || !settings.enabled || !media) return;
-    const record = media.videos.get(video);
-    if (!record) return;
+    if (!settings || !settings.enabled) return;
+    const media = mediaStore();
+    ensureGestureListener(media);
+    const record = touchVideo(video, media);
     const gif = isGifVideo(video);
     const blocked = gif
       ? !(settings.autoplay_gifs && settings.autoplay_videos)
       : !settings.autoplay_videos;
     if (blocked) {
-      if (!hasIntent(video)) {
+      if (hasIntent(video)) {
+        diag.media.allowed += 1;
+      } else {
+        diag.media.blocked += 1;
         try {
           video.pause();
         } catch (_) {}
       }
       return;
     }
+    diag.media.allowed += 1;
     if (hasIntent(video)) {
       if (record.muted === false && record.weMuted) {
         try {
@@ -2921,10 +3046,9 @@ shreddit-post:has(+ .rddtwnd-actions),
         video.addEventListener(name, mark, true);
       } catch (_) {}
     }
-    record.onPlay = () => onVideoPlay(video);
-    try {
-      video.addEventListener("play", record.onPlay);
-    } catch (_) {}
+    // Play is handled by the capture listeners, which also see videos this
+    // scan has not reached yet.
+    record.onPlay = null;
     return record;
   }
 
@@ -2945,7 +3069,10 @@ shreddit-post:has(+ .rddtwnd-actions),
         video.setAttribute("data-rddtwnd-autoplay", "off");
       } catch (_) {}
       try {
-        if (video.paused === false) video.pause();
+        if (video.paused === false) {
+          video.pause();
+          diag.media.pausedByPolicy += 1;
+        }
       } catch (_) {}
       return;
     }
@@ -3394,8 +3521,118 @@ shreddit-post:has(+ .rddtwnd-actions),
     }
   }
 
+  // ---- Diagnostics ---------------------------------------------------------
+  // Counts the shell can log through takeDiagnostics, so a removal or autoplay
+  // problem on the live site shows up as numbers: which ad like elements the
+  // page holds, how many are still visible, and what the video elements did.
+  // Only counts, element names, attribute names and the path leave the page.
+  const DIAG_WORD = /(^|[-_])(ad|ads|adid|promoted|sponsored|advertisement|promo)([-_]|$)/i;
+
+  function bump(map, key) {
+    map[key] = (map[key] || 0) + 1;
+  }
+
+  function firstEntries(map, limit) {
+    const out = {};
+    for (const key of Object.keys(map).sort().slice(0, limit)) out[key] = map[key];
+    return out;
+  }
+
+  function diagnosticsSnapshot() {
+    const adTags = {};
+    const adAttrs = {};
+    const adSlots = {};
+    const postTypes = {};
+    let posts = 0;
+    let promotedPostsLeft = 0;
+    let adElementsLeft = 0;
+    let gifImages = 0;
+    let nodes = [];
+    try {
+      nodes = Array.from(document.querySelectorAll("*"));
+    } catch (_) {}
+    for (const node of nodes) {
+      const tag = node.tagName.toLowerCase();
+      if (tag.indexOf("-") !== -1 && DIAG_WORD.test(tag)) {
+        bump(adTags, tag);
+        if (!node.hidden && !node.hasAttribute("data-rddtwnd-removed")) adElementsLeft += 1;
+      }
+      const slot = node.getAttribute("slot");
+      if (slot && DIAG_WORD.test(slot)) bump(adSlots, slot);
+      if (tag === "img" && isGifSource(node.getAttribute("src"))) gifImages += 1;
+      if (tag !== "shreddit-post") continue;
+      posts += 1;
+      for (const attr of Array.from(node.attributes)) {
+        if (DIAG_WORD.test(attr.name)) bump(adAttrs, attr.name);
+      }
+      const type = node.getAttribute("post-type");
+      if (type) bump(postTypes, type.slice(0, 24));
+      if (promotedMarker(attrMap(node))) promotedPostsLeft += 1;
+    }
+    const removed = {};
+    for (const record of state.removed) bump(removed, record.reason);
+    for (const record of state.hiddenStatic) {
+      const reason = record.node && record.node.getAttribute("data-rddtwnd-removed");
+      if (reason) bump(removed, reason);
+    }
+    const settings = state.settings || {};
+    let videos = 0;
+    let playing = 0;
+    if (settings.enabled) {
+      for (const video of collectDeepVideos(document.documentElement)) {
+        videos += 1;
+        if (!video.paused && !video.ended) playing += 1;
+      }
+    }
+    return {
+      path: (window.location && window.location.pathname) || "",
+      frame: window.top === window ? "top" : "sub",
+      posts,
+      adTags: firstEntries(adTags, 10),
+      adElementsLeft,
+      promotedPostsLeft,
+      removed: firstEntries(removed, 10),
+      declined: diag.declined,
+      adAttrs: firstEntries(adAttrs, 10),
+      adSlots: firstEntries(adSlots, 10),
+      postTypes: firstEntries(postTypes, 8),
+      hidePromoted: settings.hide_promoted !== false,
+      media: Object.assign(
+        { videos, playing, gifImages, autoplayVideos: Boolean(settings.autoplay_videos) },
+        diag.media
+      ),
+    };
+  }
+
+  // One record at most every twelve seconds, and only when it changed.
+  function noteDiagnostics() {
+    if (diag.timer) return;
+    const delay = diag.emitted ? 12000 : 4000;
+    diag.timer = window.setTimeout(() => {
+      diag.timer = null;
+      try {
+        const record = diagnosticsSnapshot();
+        const text = JSON.stringify(record);
+        if (text === diag.last) return;
+        diag.last = text;
+        diag.emitted += 1;
+        diag.queue.push(record);
+        if (diag.queue.length > 8) diag.queue.shift();
+      } catch (_) {}
+    }, delay);
+  }
+
+  function takeDiagnostics() {
+    const records = diag.queue.slice();
+    diag.queue = [];
+    return records;
+  }
+
+  installShadowHook();
+
   window.__rddtwnd = {
     version: 3,
+    takeDiagnostics,
     apply,
     destroy,
     takeReadIds,

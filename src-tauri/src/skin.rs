@@ -76,6 +76,34 @@ pub fn parse_read_ids(text: &str) -> Vec<String> {
 /// last drain. Same pull model as the read ids.
 pub const TAKE_SUBREDDIT_PREFS_SCRIPT: &str = "window.__rddtwnd && window.__rddtwnd.takeSubredditPrefs ? window.__rddtwnd.takeSubredditPrefs() : []";
 
+/// Returns the diagnostic records the skin queued since the last drain: counts
+/// of ad like elements and video activity per page. Same pull model as the
+/// read ids; the page sends nothing.
+pub const TAKE_DIAGNOSTICS_SCRIPT: &str = "window.__rddtwnd?.takeDiagnostics?.() ?? []";
+
+const MAX_DIAGNOSTIC_RECORDS: usize = 8;
+const MAX_DIAGNOSTIC_CHARS: usize = 1500;
+
+fn clip(text: String) -> String {
+    text.chars().take(MAX_DIAGNOSTIC_CHARS).collect()
+}
+
+/// Reads the array `takeDiagnostics` returns into one compact JSON line per
+/// record. Anything that is not an object is dropped, and a record is cut at a
+/// fixed length, so a changed page can never flood the log.
+pub fn parse_diagnostics(text: &str) -> Vec<String> {
+    let items = match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Array(items)) => items,
+        _ => return Vec::new(),
+    };
+    items
+        .into_iter()
+        .filter(serde_json::Value::is_object)
+        .take(MAX_DIAGNOSTIC_RECORDS)
+        .map(|item| clip(item.to_string()))
+        .collect()
+}
+
 /// One drained subreddit memory change. Missing fields leave the stored value
 /// alone.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
@@ -274,9 +302,94 @@ pub fn drain_subreddit_prefs(app: &AppHandle) {
     }
 }
 
+/// Pulls the skin's diagnostic records into the log. Runs from the shell timer
+/// next to the other drains.
+pub fn drain_diagnostics(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
+        return;
+    };
+    let script = wide(TAKE_DIAGNOSTICS_SCRIPT);
+    let result = window.with_webview(move |platform| {
+        let controller = platform.controller();
+        let core = match unsafe { controller.CoreWebView2() } {
+            Ok(core) => core,
+            Err(error) => {
+                log::warn!("skin diagnostics skipped, no core webview: {error}");
+                return;
+            }
+        };
+        let executed =
+            ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+                if error_code.is_err() || result.is_empty() {
+                    return Ok(());
+                }
+                for line in parse_diagnostics(&result) {
+                    log::info!("skin diagnostics {line}");
+                }
+                Ok(())
+            }));
+        if let Err(error) = unsafe { core.ExecuteScript(PCWSTR(script.as_ptr()), &executed) } {
+            log::warn!("skin diagnostics script not run: {error}");
+        }
+    });
+    if let Err(error) = result {
+        log::warn!("could not reach the webview for skin diagnostics: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_become_one_compact_line_per_object() {
+        let text = r#"[{"path":"/new/","posts":12},{"path":"/r/x/"},7,"text",null]"#;
+        let lines = parse_diagnostics(text);
+        assert_eq!(lines.len(), 2);
+        assert!(!lines[0].contains(' ') && !lines[0].contains('\n'));
+        let first: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(first["path"], "/new/");
+        assert_eq!(first["posts"], 12);
+    }
+
+    #[test]
+    fn diagnostics_that_are_not_an_array_are_ignored() {
+        assert!(parse_diagnostics("").is_empty());
+        assert!(parse_diagnostics("null").is_empty());
+        assert!(parse_diagnostics(r#"{"path":"/"}"#).is_empty());
+        assert!(parse_diagnostics("not json").is_empty());
+    }
+
+    #[test]
+    fn diagnostics_are_capped_in_count_and_length() {
+        let many: Vec<String> = (0..20).map(|n| format!(r#"{{"n":{n}}}"#)).collect();
+        let text = format!("[{}]", many.join(","));
+        assert_eq!(parse_diagnostics(&text).len(), MAX_DIAGNOSTIC_RECORDS);
+        let long = format!(r#"[{{"x":"{}"}}]"#, "a".repeat(5000));
+        let lines = parse_diagnostics(&long);
+        assert_eq!(lines[0].chars().count(), MAX_DIAGNOSTIC_CHARS);
+    }
+
+    #[test]
+    fn the_skin_reports_ad_and_video_diagnostics_and_hooks_shadow_roots() {
+        assert!(SKIN_SCRIPT.contains("takeDiagnostics"));
+        assert!(SKIN_SCRIPT.contains("function diagnosticsSnapshot()"));
+        assert!(SKIN_SCRIPT.contains("promotedPostsLeft"));
+        assert!(SKIN_SCRIPT.contains("proto.attachShadow = function"));
+        assert!(SKIN_SCRIPT.contains(
+            "addEventListener(\"play\", onPlayCapture, true)"
+        ));
+        assert!(SKIN_SCRIPT.contains("function isAdTagName("));
+        assert!(TAKE_DIAGNOSTICS_SCRIPT.contains("takeDiagnostics"));
+    }
+
+    #[test]
+    fn the_skin_has_a_single_url_rewrite_path_and_no_redirect_hooks() {
+        // Recent first is rewritten in the shell only. A second rewrite here
+        // fought Reddit's own redirect and ended in HTTP 429.
+        assert!(!SKIN_SCRIPT.contains("recentRedirect"));
+        assert!(!SKIN_SCRIPT.contains("loc.replace("));
+    }
     use crate::config::Theme;
 
     #[test]

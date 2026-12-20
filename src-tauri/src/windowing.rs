@@ -790,6 +790,7 @@ fn start_threshold_watch(app: AppHandle) {
             if core.phase_now() == Phase::Visible {
                 crate::skin::drain_read_ids(&app);
                 crate::skin::drain_subreddit_prefs(&app);
+                crate::skin::drain_diagnostics(&app);
             }
             let config = core.config_snapshot();
             if config.keep_ready || core.phase_now() != Phase::HiddenSuspended {
