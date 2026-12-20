@@ -249,6 +249,21 @@ fn primary_work_area(app: &AppHandle) -> Rect {
     logical_work_area(app.primary_monitor().ok().flatten())
 }
 
+/// Runs a named UI action requested by the injected skin. Only the actions
+/// listed in `navigation::action_from_url` reach here.
+pub fn run_page_action(app: &AppHandle, action: &str) {
+    match action {
+        "portrait" => toggle_portrait(app),
+        "recent-first" => toggle_recent_first(app),
+        "settings" => {
+            if let Err(error) = crate::settings::open(app) {
+                log::warn!("could not open the settings window: {error}");
+            }
+        }
+        other => log::warn!("ignored unknown page action {other}"),
+    }
+}
+
 /// Flips Recent first. Turning it off reloads the unsorted URL when the
 /// current feed was mapped to New, so the change is visible at once.
 pub fn toggle_recent_first(app: &AppHandle) {

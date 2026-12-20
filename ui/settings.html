@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RddtWnd Settings</title>
+    <link rel="stylesheet" href="settings.css" />
+    <script src="settings.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">R</span>
+        <div>
+          <h1>RddtWnd Settings</h1>
+          <p>Changes apply to the Reddit window immediately and are saved to your config file.</p>
+        </div>
+      </div>
+      <div id="status" class="status" role="status" aria-live="polite">Loading</div>
+    </header>
+
+    <div class="layout">
+      <nav class="sidenav" aria-label="Settings sections">
+        <a href="#section-general">General</a>
+        <a href="#section-appearance">Appearance</a>
+        <a href="#section-feed">Feed and cards</a>
+        <a href="#section-media">Media and autoplay</a>
+        <a href="#section-filters">Filters</a>
+        <a href="#section-actions">Card and media actions</a>
+        <a href="#section-shortcuts">Keyboard shortcuts</a>
+        <a href="#section-diagnostics">Diagnostics</a>
+      </nav>
+
+      <main id="main">
+        <div id="error-banner" class="banner" role="alert" hidden>
+          <span id="error-text">Could not reach the app.</span>
+          <button type="button" id="retry-button" class="button">Retry</button>
+        </div>
+
+        <form id="settings-form" novalidate>
+          <section id="section-general" class="panel" aria-labelledby="h-general">
+            <div class="panel-head">
+              <h2 id="h-general">General</h2>
+              <p>Window behaviour, updates and zoom.</p>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="keep_ready">Keep ready in memory</label>
+                <p>Keep the webview alive while hidden instead of suspending it after the hidden threshold.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="keep_ready" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="start_with_windows">Start with Windows</label>
+                <p>Launch RddtWnd when you sign in. Uses the Windows startup entry.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="start_with_windows" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hidden_threshold_minutes">Suspend hidden window after</label>
+                <p>Minutes hidden before the webview is destroyed. Range 1 to 1440 minutes.</p>
+              </div>
+              <input class="number" type="number" id="hidden_threshold_minutes" min="1" max="1440" step="1" inputmode="numeric" />
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="zoom_percent">Page zoom</label>
+                <p>Applies to the Reddit window and the tray zoom checkmark.</p>
+              </div>
+              <select id="zoom_percent"></select>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="download_complete_dialog">Show download complete dialog</label>
+                <p>Show Windows' download dialog when a file finishes saving.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="download_complete_dialog" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="update_check_enabled">Automatic update checks</label>
+                <p>Check GitHub for a newer release on the daily timer.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="update_check_enabled" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="gpu_acceleration">GPU acceleration</label>
+                <p>Takes effect after the app restarts. Turning it off can help on broken graphics drivers.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="gpu_acceleration" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="portrait_always_on_top">Keep portrait mode on top</label>
+                <p>Portrait mode stays above other windows. Applies the next time portrait mode starts or changes.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="portrait_always_on_top" /><span></span></label>
+            </div>
+          </section>
+
+          <section id="section-appearance" class="panel" aria-labelledby="h-appearance">
+            <div class="panel-head">
+              <h2 id="h-appearance">Appearance</h2>
+              <p>The skin, theme, accent colour and type scale.</p>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="skin_enabled">Apply the Relay skin</label>
+                <p>Turn the skin off to return Reddit to its stock appearance.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="skin_enabled" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="theme">Theme</label>
+                <p>Night is the default dark look. Follow tracks Reddit's own light or dark setting.</p>
+              </div>
+              <select id="theme">
+                <option value="follow">Follow Reddit</option>
+                <option value="light">Light</option>
+                <option value="night">Night</option>
+                <option value="oled">OLED black</option>
+              </select>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="accent_text">Accent colour</label>
+                <p>One hex colour used for focus rings, pills and active controls.</p>
+              </div>
+              <div class="color-pair">
+                <input type="color" id="accent_picker" aria-label="Accent colour picker" />
+                <input type="text" id="accent_text" maxlength="7" spellcheck="false" autocomplete="off" inputmode="text" />
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="title_scale">Title size</label>
+                <p>Scale for post titles. 1.00 is the stock skin size.</p>
+              </div>
+              <div class="range-pair">
+                <input type="range" id="title_scale" min="0.8" max="1.6" step="0.05" />
+                <output for="title_scale" id="title_scale_out">1.00</output>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="comment_scale">Comment size</label>
+                <p>Scale for comments and thread text.</p>
+              </div>
+              <div class="range-pair">
+                <input type="range" id="comment_scale" min="0.8" max="1.6" step="0.05" />
+                <output for="comment_scale" id="comment_scale_out">1.00</output>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="left_handed">Left handed layout</label>
+                <p>Mirror the rail and move the action bar under the thumb.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="left_handed" /><span></span></label>
+            </div>
+          </section>
+
+          <section id="section-feed" class="panel" aria-labelledby="h-feed">
+            <div class="panel-head">
+              <h2 id="h-feed">Feed and cards</h2>
+              <p>How posts are laid out, sorted and decluttered.</p>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="view">Card layout</label>
+                <p>Default is Cards, Fixed Height. A subreddit can remember its own layout.</p>
+              </div>
+              <select id="view">
+                <option value="list">List</option>
+                <option value="small_card">Small card</option>
+                <option value="large_card_fixed">Cards, fixed height</option>
+                <option value="large_card_full">Cards, full height</option>
+                <option value="gallery">Gallery</option>
+                <option value="cards_2">Two columns</option>
+              </select>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="thumbnail_side">Thumbnail side</label>
+                <p>Which edge the thumbnail sits on in card layouts.</p>
+              </div>
+              <select id="thumbnail_side">
+                <option value="left">Left</option>
+                <option value="right">Right</option>
+              </select>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="feed_sort">Feed sort</label>
+                <p>New is recent first. Stock leaves Reddit's own sort alone.</p>
+              </div>
+              <select id="feed_sort">
+                <option value="new">New</option>
+                <option value="stock">Stock</option>
+              </select>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="recent_first">Recent first</label>
+                <p>Rewrite home, subreddit, search and custom feed URLs to Reddit's New sort.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="recent_first" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hide_read_posts">Hide read posts</label>
+                <p>Collapse posts already opened in this window.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="hide_read_posts" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="nsfw_blur">Blur NSFW media</label>
+                <p>Keep NSFW thumbnails and media blurred until clicked.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="nsfw_blur" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hide_promoted">Hide promoted posts</label>
+                <p>Remove ads from feeds.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="hide_promoted" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hide_rail_clutter">Hide rail clutter</label>
+                <p>Remove promotional and secondary blocks from the right rail.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="hide_rail_clutter" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="hide_recommended">Hide recommended posts</label>
+                <p>Remove recommended and suggested post blocks.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="hide_recommended" /><span></span></label>
+            </div>
+          </section>
+
+          <section id="section-media" class="panel" aria-labelledby="h-media">
+            <div class="panel-head">
+              <h2 id="h-media">Media and autoplay</h2>
+              <p>Autoplay is off by default. A deliberate click always plays with sound.</p>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="autoplay_videos">Autoplay videos</label>
+                <p>Play post videos automatically when their toggle allows it. Loop and muted preview videos follow both toggles.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="autoplay_videos" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="autoplay_gifs">Autoplay GIFs and previews</label>
+                <p>Let gif previews and animated images play automatically.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="autoplay_gifs" /><span></span></label>
+            </div>
+
+            <div class="row">
+              <div class="row-copy">
+                <label for="mute_autoplay">Mute autoplaying media</label>
+                <p>Start unattended autoplay muted. Clicking play restores sound.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="mute_autoplay" /><span></span></label>
+            </div>
+          </section>
+
+          <section id="section-filters" class="panel" aria-labelledby="h-filters">
+            <div class="panel-head">
+              <h2 id="h-filters">Filters</h2>
+              <p>One entry per line. Matching posts are hidden from feeds. Duplicates are removed on save.</p>
+            </div>
+
+            <div class="field-grid">
+              <div class="field">
+                <label for="filter_keywords">Keywords</label>
+                <textarea id="filter_keywords" rows="3" placeholder="spoiler&#10;megathread"></textarea>
+              </div>
+              <div class="field">
+                <label for="filter_subreddits">Subreddits</label>
+                <textarea id="filter_subreddits" rows="3" placeholder="politics&#10;r/news"></textarea>
+              </div>
+              <div class="field">
+                <label for="filter_domains">Domains</label>
+                <textarea id="filter_domains" rows="3" placeholder="example.com"></textarea>
+              </div>
+              <div class="field">
+                <label for="filter_authors">Authors</label>
+                <textarea id="filter_authors" rows="3" placeholder="u/someone"></textarea>
+              </div>
+              <div class="field">
+                <label for="filter_flairs">Flairs</label>
+                <textarea id="filter_flairs" rows="3" placeholder="Meme"></textarea>
+              </div>
+              <div class="field">
+                <label for="favourite_subreddits">Quick switcher favourites</label>
+                <textarea id="favourite_subreddits" rows="3" placeholder="rust&#10;webdev"></textarea>
+              </div>
+            </div>
+          </section>
+
+          <section id="section-actions" class="panel" aria-labelledby="h-actions">
+            <div class="panel-head">
+              <h2 id="h-actions">Card and media actions</h2>
+              <p>Which buttons appear on a card and where each media type opens.</p>
+            </div>
+
+            <fieldset class="checks">
+              <legend>Card action buttons, in draw order</legend>
+              <label class="check"><input type="checkbox" data-button="vote" /><span>Vote</span></label>
+              <label class="check"><input type="checkbox" data-button="comments" /><span>Comments</span></label>
+              <label class="check"><input type="checkbox" data-button="share" /><span>Share</span></label>
+              <label class="check"><input type="checkbox" data-button="save" /><span>Save</span></label>
+              <label class="check"><input type="checkbox" data-button="mark_read" /><span>Mark read</span></label>
+              <label class="check"><input type="checkbox" data-button="overflow" /><span>More menu</span></label>
+            </fieldset>
+
+            <div class="media-grid">
+              <div class="row compact">
+                <div class="row-copy"><label for="inline_images">Images</label></div>
+                <select id="inline_images">
+                  <option value="in_app">Open in app</option>
+                  <option value="browser">Open in browser</option>
+                </select>
+              </div>
+              <div class="row compact">
+                <div class="row-copy"><label for="inline_gifs">GIFs</label></div>
+                <select id="inline_gifs">
+                  <option value="in_app">Open in app</option>
+                  <option value="browser">Open in browser</option>
+                </select>
+              </div>
+              <div class="row compact">
+                <div class="row-copy"><label for="inline_videos">Videos</label></div>
+                <select id="inline_videos">
+                  <option value="in_app">Open in app</option>
+                  <option value="browser">Open in browser</option>
+                </select>
+              </div>
+              <div class="row compact">
+                <div class="row-copy"><label for="inline_youtube">YouTube links</label></div>
+                <select id="inline_youtube">
+                  <option value="in_app">Open in app</option>
+                  <option value="browser">Open in browser</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <section id="section-shortcuts" class="panel" aria-labelledby="h-shortcuts">
+            <div class="panel-head">
+              <h2 id="h-shortcuts">Keyboard shortcuts</h2>
+              <p>In-page keys pause while you type in a field, open dialog or media viewer. Global hotkeys work anywhere in Windows.</p>
+            </div>
+            <ul class="shortcut-list">
+              <li><span class="keys"><kbd>J</kbd><kbd>K</kbd></span><span>Move to the next or previous post</span></li>
+              <li><span class="keys"><kbd>O</kbd><kbd>Enter</kbd></span><span>Open the focused post</span></li>
+              <li><span class="keys"><kbd>U</kbd></span><span>Upvote the focused post</span></li>
+              <li><span class="keys"><kbd>D</kbd></span><span>Downvote the focused post</span></li>
+              <li><span class="keys"><kbd>C</kbd></span><span>Open the comments of the focused post</span></li>
+              <li><span class="keys"><kbd>S</kbd></span><span>Share or copy the link of the focused post</span></li>
+              <li><span class="keys"><kbd>P</kbd></span><span>Toggle portrait mode</span></li>
+              <li><span class="keys"><kbd>R</kbd></span><span>Toggle Recent first</span></li>
+              <li><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>R</kbd></span><span>Show or hide the main window</span></li>
+              <li><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>S</kbd></span><span>Screenshot the window to the clipboard</span></li>
+              <li><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>P</kbd></span><span>Toggle portrait mode from anywhere</span></li>
+            </ul>
+          </section>
+
+          <section id="section-diagnostics" class="panel" aria-labelledby="h-diagnostics">
+            <div class="panel-head">
+              <h2 id="h-diagnostics">Diagnostics</h2>
+              <p>Read only build and update details.</p>
+            </div>
+            <dl class="diag">
+              <dt>Version</dt><dd id="diag_version">-</dd>
+              <dt>Portrait mode</dt><dd id="diag_portrait">-</dd>
+              <dt>Config file</dt><dd id="diag_config">-</dd>
+              <dt>Log folder</dt><dd id="diag_log">-</dd>
+              <dt>Last update check</dt><dd id="diag_last_check">-</dd>
+              <dt>Last update failure</dt><dd id="diag_failure">-</dd>
+            </dl>
+            <div class="diag-actions">
+              <button type="button" id="save-log-button" class="button">Save support log</button>
+              <span id="log-hint" class="hint" role="status" aria-live="polite"></span>
+            </div>
+          </section>
+        </form>
+      </main>
+    </div>
+  </body>
+</html>

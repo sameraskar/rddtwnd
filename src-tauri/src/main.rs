@@ -13,6 +13,7 @@ mod portrait;
 mod recent;
 mod report;
 mod screenshot;
+mod settings;
 mod skin;
 mod state;
 mod tray;
@@ -52,6 +53,11 @@ fn main() {
         .on_window_event(|window, event| {
             windowing::on_window_event(window, event);
         })
+        .invoke_handler(tauri::generate_handler![
+            settings::get_settings,
+            settings::update_settings,
+            settings::save_support_log,
+        ])
         .build(tauri::generate_context!())
         .expect("failed to build the RddtWnd application")
         .run(|app, event| {

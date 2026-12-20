@@ -52,6 +52,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         config.skin.recent_first,
         None::<&str>,
     )?;
+    let settings = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
     let keep_ready = CheckMenuItem::with_id(
         app,
         "keep-ready",
@@ -125,6 +126,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             &open,
             &portrait,
             &recent,
+            &settings,
             &screenshot,
             &first_separator,
             &keep_ready,
@@ -242,6 +244,11 @@ fn on_menu(app: &AppHandle, id: &str) {
         "open" => windowing::summon(app),
         "portrait-mode" => windowing::toggle_portrait(app),
         "recent-first" => windowing::toggle_recent_first(app),
+        "settings" => {
+            if let Err(error) = crate::settings::open(app) {
+                log::warn!("could not open the settings window: {error}");
+            }
+        }
         "screenshot" => windowing::screenshot_to_clipboard(app),
         "check-updates" => updater::check_from_menu(app),
         "check-updates-auto" => {

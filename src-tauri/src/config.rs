@@ -318,7 +318,7 @@ impl Default for SkinSettings {
             accent: DEFAULT_ACCENT.to_string(),
             title_scale: DEFAULT_FONT_SCALE,
             comment_scale: DEFAULT_FONT_SCALE,
-            view: ViewType::Cards2,
+            view: ViewType::LargeCardFixed,
             thumbnail_side: ThumbnailSide::Right,
             left_handed: false,
             feed_sort: FeedSort::New,
@@ -937,7 +937,7 @@ mod tests {
         .expect("write bad skin value");
         let config = load(&path);
         assert!(!config.skin.enabled, "a valid field next to a bad one survives");
-        assert_eq!(config.skin.view, ViewType::Cards2);
+        assert_eq!(config.skin.view, ViewType::LargeCardFixed);
         assert_eq!(config.skin.theme, Theme::Light);
     }
 

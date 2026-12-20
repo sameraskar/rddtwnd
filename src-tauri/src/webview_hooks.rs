@@ -173,6 +173,17 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                 let (Some(sender), Some(args)) = (sender, args) else {
                     return Ok(());
                 };
+                let uri = read_wide(|value| unsafe { args.Uri(value) }).unwrap_or_default();
+                if let Ok(url) = uri.parse::<Url>() {
+                    if let Some(action) = crate::navigation::action_from_url(&url) {
+                        if let Err(error) = unsafe { args.SetCancel(true) } {
+                            log::warn!("could not cancel a page action: {error}");
+                        } else {
+                            crate::windowing::run_page_action(&recent_app, action);
+                        }
+                        return Ok(());
+                    }
+                }
                 let enabled = recent_app
                     .state::<AppCore>()
                     .config_snapshot()
@@ -181,7 +192,6 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                 if !enabled {
                     return Ok(());
                 }
-                let uri = read_wide(|value| unsafe { args.Uri(value) }).unwrap_or_default();
                 let Some(mapped) = crate::recent::recent_url(&uri, true) else {
                     return Ok(());
                 };

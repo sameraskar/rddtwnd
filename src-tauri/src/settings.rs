@@ -1,0 +1,383 @@
+//! The local settings window and its narrow command surface.
+//!
+//! The settings page is a local Tauri asset, never a remote page. Every
+//! command checks that the caller is the settings window before it reads or
+//! changes anything, so the Reddit webview gets no path into these commands.
+//! Changes go through the same config save and skin push as the tray menu.
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_autostart::ManagerExt;
+
+use crate::config::{self, Config, SkinSettings};
+use crate::state::AppCore;
+use crate::{logging, report, tray, windowing, zoom};
+
+/// Window label of the local settings window.
+pub const SETTINGS_LABEL: &str = "settings";
+
+/// What the settings page reads back and sends. Every field is typed; an
+/// omitted field in a patch means "leave it alone".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsPatch {
+    pub skin: Option<SkinSettings>,
+    pub keep_ready: Option<bool>,
+    pub start_with_windows: Option<bool>,
+    pub download_complete_dialog: Option<bool>,
+    pub update_check_enabled: Option<bool>,
+    pub zoom_percent: Option<i64>,
+    pub hidden_threshold_minutes: Option<u32>,
+    pub gpu_acceleration: Option<bool>,
+    pub portrait_always_on_top: Option<bool>,
+}
+
+impl Default for SettingsPatch {
+    fn default() -> Self {
+        Self {
+            skin: None,
+            keep_ready: None,
+            start_with_windows: None,
+            download_complete_dialog: None,
+            update_check_enabled: None,
+            zoom_percent: None,
+            hidden_threshold_minutes: None,
+            gpu_acceleration: None,
+            portrait_always_on_top: None,
+        }
+    }
+}
+
+/// Everything the settings page shows, including read only diagnostics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsView {
+    pub skin: SkinSettings,
+    pub keep_ready: bool,
+    pub start_with_windows: bool,
+    pub download_complete_dialog: bool,
+    pub update_check_enabled: bool,
+    pub zoom_percent: i64,
+    pub zoom_steps: Vec<i64>,
+    pub hidden_threshold_minutes: u32,
+    pub gpu_acceleration: bool,
+    pub portrait_active: bool,
+    pub portrait_always_on_top: bool,
+    pub version: String,
+    pub config_path: String,
+    pub log_path: String,
+    pub last_update_check: Option<String>,
+    pub last_update_failure: Option<String>,
+}
+
+fn is_settings_label(label: &str) -> bool {
+    label == SETTINGS_LABEL
+}
+
+fn guard(window: &WebviewWindow) -> Result<(), String> {
+    if is_settings_label(window.label()) {
+        Ok(())
+    } else {
+        Err("settings commands are only available to the settings window".to_string())
+    }
+}
+
+fn view(app: &AppHandle) -> SettingsView {
+    let core = app.state::<AppCore>();
+    let config = core.config_snapshot();
+    SettingsView {
+        skin: config.skin.clone(),
+        keep_ready: config.keep_ready,
+        start_with_windows: config.start_with_windows,
+        download_complete_dialog: config.download_complete_dialog,
+        update_check_enabled: config.update_check_enabled,
+        zoom_percent: zoom::percent(config.zoom_factor),
+        zoom_steps: zoom::STEPS.iter().copied().map(zoom::percent).collect(),
+        hidden_threshold_minutes: config.hidden_threshold_minutes,
+        gpu_acceleration: config.gpu_acceleration,
+        portrait_active: config.portrait.active,
+        portrait_always_on_top: config.portrait.always_on_top,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        config_path: core.paths.config_file.display().to_string(),
+        log_path: logging::log_directory()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+        last_update_check: config.last_update_check.clone(),
+        last_update_failure: config.last_update_failure.clone(),
+    }
+}
+
+/// Applies a patch to a config in memory. Kept pure so the rules are tested
+/// without a window. Returns an error before changing anything when the patch
+/// carries an unusable accent colour.
+pub fn apply_patch(config: &mut Config, patch: &SettingsPatch) -> Result<(), String> {
+    let next_skin = if let Some(skin) = &patch.skin {
+        let accent = skin.accent.trim().to_string();
+        if !config::is_accent(&accent) {
+            return Err("Accent colour must be a hex value such as #ff4500.".to_string());
+        }
+        let mut next = skin.clone();
+        next.accent = accent;
+        Some(next)
+    } else {
+        None
+    };
+    if let Some(skin) = next_skin {
+        config.skin = skin;
+    }
+    if let Some(value) = patch.keep_ready {
+        config.keep_ready = value;
+    }
+    if let Some(value) = patch.start_with_windows {
+        config.start_with_windows = value;
+    }
+    if let Some(value) = patch.download_complete_dialog {
+        config.download_complete_dialog = value;
+    }
+    if let Some(value) = patch.update_check_enabled {
+        config.update_check_enabled = value;
+    }
+    if let Some(percent) = patch.zoom_percent {
+        config.zoom_factor = zoom::from_percent(percent);
+    }
+    if let Some(minutes) = patch.hidden_threshold_minutes {
+        config.hidden_threshold_minutes = minutes;
+    }
+    if let Some(value) = patch.gpu_acceleration {
+        config.gpu_acceleration = value;
+    }
+    if let Some(value) = patch.portrait_always_on_top {
+        config.portrait.always_on_top = value;
+    }
+    config.sanitize();
+    Ok(())
+}
+
+fn sync_tray_checks(app: &AppHandle) {
+    let current = app.state::<AppCore>().config_snapshot();
+    let Some(handles) = app.try_state::<tray::TrayHandles>() else {
+        return;
+    };
+    if let Ok(item) = handles.keep_ready.lock() {
+        let _ = item.set_checked(current.keep_ready);
+    }
+    if let Ok(item) = handles.start_with_windows.lock() {
+        let _ = item.set_checked(current.start_with_windows);
+    }
+    if let Ok(item) = handles.download_dialog.lock() {
+        let _ = item.set_checked(current.download_complete_dialog);
+    }
+    if let Ok(item) = handles.update_checks.lock() {
+        let _ = item.set_checked(current.update_check_enabled);
+    }
+}
+
+/// Opens the settings window, or brings the existing one to the front.
+pub fn open(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(existing) = app.get_webview_window(SETTINGS_LABEL) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(
+        app,
+        SETTINGS_LABEL,
+        WebviewUrl::App("settings.html".into()),
+    )
+    .title("RddtWnd Settings")
+    .inner_size(760.0, 820.0)
+    .min_inner_size(480.0, 560.0)
+    .resizable(true)
+    .center()
+    .on_navigation(|url| {
+        url.scheme() == "tauri"
+            || url.scheme() == "about"
+            || url.host_str() == Some("tauri.localhost")
+    })
+    .build()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_settings(window: WebviewWindow, app: AppHandle) -> Result<SettingsView, String> {
+    guard(&window)?;
+    Ok(view(&app))
+}
+
+#[tauri::command]
+pub fn update_settings(
+    window: WebviewWindow,
+    app: AppHandle,
+    patch: SettingsPatch,
+) -> Result<SettingsView, String> {
+    guard(&window)?;
+    if let Some(wanted) = patch.start_with_windows {
+        let current = app.state::<AppCore>().config_snapshot().start_with_windows;
+        if wanted != current {
+            let result = if wanted {
+                app.autolaunch().enable()
+            } else {
+                app.autolaunch().disable()
+            };
+            result.map_err(|error| format!("Windows refused the change: {error}"))?;
+        }
+    }
+    let before_zoom = app.state::<AppCore>().config_snapshot().zoom_factor;
+    let mut failure: Option<String> = None;
+    windowing::change_config(&app, |config| {
+        if let Err(reason) = apply_patch(config, &patch) {
+            failure = Some(reason);
+        }
+    });
+    if let Some(reason) = failure {
+        return Err(reason);
+    }
+    let after = app.state::<AppCore>().config_snapshot();
+    if (after.zoom_factor - before_zoom).abs() > f64::EPSILON {
+        zoom::apply(&app, after.zoom_factor, "settings window");
+    }
+    sync_tray_checks(&app);
+    Ok(view(&app))
+}
+
+#[tauri::command]
+pub fn save_support_log(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    guard(&window)?;
+    report::save_support_log(&app);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{CardButton, FeedSort, MediaOpen, Theme, ThumbnailSide, ViewType};
+    use crate::config::{MIN_FONT_SCALE, MAX_FONT_SCALE, MIN_THRESHOLD_MINUTES};
+
+    #[test]
+    fn only_the_settings_window_label_passes_the_guard() {
+        assert!(is_settings_label(SETTINGS_LABEL));
+        assert!(!is_settings_label("main"));
+        assert!(!is_settings_label(""));
+    }
+
+    #[test]
+    fn patch_without_fields_changes_nothing() {
+        let mut config = Config::default();
+        let before = config.clone();
+        apply_patch(&mut config, &SettingsPatch::default()).unwrap();
+        assert_eq!(config, before);
+    }
+
+    #[test]
+    fn patch_changes_skin_layout_and_persists_fields() {
+        let mut config = Config::default();
+        let mut skin = config.skin.clone();
+        skin.view = ViewType::List;
+        skin.theme = Theme::Light;
+        skin.accent = " #00aaff ".to_string();
+        skin.thumbnail_side = ThumbnailSide::Left;
+        skin.feed_sort = FeedSort::Stock;
+        skin.recent_first = false;
+        skin.autoplay_videos = true;
+        skin.autoplay_gifs = true;
+        skin.mute_autoplay = false;
+        skin.inline_media.youtube = MediaOpen::Browser;
+        skin.card_buttons = vec![CardButton::Vote, CardButton::Comments];
+        let patch = SettingsPatch {
+            skin: Some(skin),
+            ..Default::default()
+        };
+        apply_patch(&mut config, &patch).unwrap();
+        assert_eq!(config.skin.view, ViewType::List);
+        assert_eq!(config.skin.theme, Theme::Light);
+        assert_eq!(config.skin.accent, "#00aaff");
+        assert_eq!(config.skin.thumbnail_side, ThumbnailSide::Left);
+        assert_eq!(config.skin.feed_sort, FeedSort::Stock);
+        assert!(!config.skin.recent_first);
+        assert!(config.skin.autoplay_videos && config.skin.autoplay_gifs);
+        assert!(!config.skin.mute_autoplay);
+        assert_eq!(config.skin.inline_media.youtube, MediaOpen::Browser);
+        assert_eq!(
+            config.skin.card_buttons,
+            vec![CardButton::Vote, CardButton::Comments]
+        );
+    }
+
+    #[test]
+    fn bad_accent_is_rejected_before_any_change() {
+        let mut config = Config::default();
+        let before = config.clone();
+        let mut skin = config.skin.clone();
+        skin.accent = "blue".to_string();
+        skin.view = ViewType::Gallery;
+        let patch = SettingsPatch {
+            skin: Some(skin),
+            keep_ready: Some(true),
+            ..Default::default()
+        };
+        assert!(apply_patch(&mut config, &patch).is_err());
+        assert_eq!(config, before);
+    }
+
+    #[test]
+    fn numeric_values_are_clamped_by_sanitize() {
+        let mut config = Config::default();
+        let mut skin = config.skin.clone();
+        skin.title_scale = 99.0;
+        skin.comment_scale = 0.01;
+        let patch = SettingsPatch {
+            skin: Some(skin),
+            hidden_threshold_minutes: Some(0),
+            zoom_percent: Some(9000),
+            ..Default::default()
+        };
+        apply_patch(&mut config, &patch).unwrap();
+        assert_eq!(config.skin.title_scale, MAX_FONT_SCALE);
+        assert_eq!(config.skin.comment_scale, MIN_FONT_SCALE);
+        assert_eq!(config.hidden_threshold_minutes, MIN_THRESHOLD_MINUTES);
+        assert_eq!(zoom::percent(config.zoom_factor), 300);
+    }
+
+    #[test]
+    fn app_flags_are_applied() {
+        let mut config = Config::default();
+        let patch = SettingsPatch {
+            keep_ready: Some(true),
+            start_with_windows: Some(true),
+            download_complete_dialog: Some(false),
+            update_check_enabled: Some(false),
+            zoom_percent: Some(125),
+            gpu_acceleration: Some(false),
+            portrait_always_on_top: Some(true),
+            ..Default::default()
+        };
+        apply_patch(&mut config, &patch).unwrap();
+        assert!(config.keep_ready);
+        assert!(config.start_with_windows);
+        assert!(!config.download_complete_dialog);
+        assert!(!config.update_check_enabled);
+        assert_eq!(zoom::percent(config.zoom_factor), 125);
+        assert!(!config.gpu_acceleration);
+        assert!(config.portrait.always_on_top);
+    }
+
+    #[test]
+    fn filters_and_favourites_are_cleaned() {
+        let mut config = Config::default();
+        let mut skin = config.skin.clone();
+        skin.filters.keywords = vec![" spoiler ".to_string(), "SPOILER".to_string(), "".to_string()];
+        skin.favourite_subreddits = vec!["/r/Rust/".to_string(), "rust".to_string()];
+        skin.card_buttons = vec![CardButton::Vote, CardButton::Vote, CardButton::Save];
+        let patch = SettingsPatch {
+            skin: Some(skin),
+            ..Default::default()
+        };
+        apply_patch(&mut config, &patch).unwrap();
+        assert_eq!(config.skin.filters.keywords, vec!["spoiler".to_string()]);
+        assert_eq!(config.skin.favourite_subreddits, vec!["rust".to_string()]);
+        assert_eq!(
+            config.skin.card_buttons,
+            vec![CardButton::Vote, CardButton::Save]
+        );
+    }
+}
