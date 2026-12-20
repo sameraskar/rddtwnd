@@ -184,15 +184,13 @@ pub fn install(window: &WebviewWindow, app: &AppHandle, downloads_dir: &Path) {
                         return Ok(());
                     }
                 }
-                let enabled = recent_app
-                    .state::<AppCore>()
-                    .config_snapshot()
-                    .skin
-                    .recent_first;
-                if !enabled {
-                    return Ok(());
-                }
-                let Some(mapped) = crate::recent::recent_url(&uri, true) else {
+                let config = recent_app.state::<AppCore>().config_snapshot();
+                let sort = crate::recent::subreddit_feed(&uri).and_then(|name| {
+                    config.skin.subreddit_prefs.get(&name).and_then(|memory| memory.sort)
+                });
+                let candidate =
+                    crate::recent::recent_url_with_sort(&uri, config.skin.recent_first, sort);
+                let Some(mapped) = candidate else {
                     return Ok(());
                 };
                 let wide: Vec<u16> = mapped.encode_utf16().chain(std::iter::once(0)).collect();

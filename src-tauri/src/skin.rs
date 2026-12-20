@@ -15,7 +15,7 @@ use webview2_com::{
 };
 use windows::core::PCWSTR;
 
-use crate::config::{Config, SkinSettings};
+use crate::config::{Config, FeedSort, SkinSettings, ViewType};
 use crate::state::{AppCore, WINDOW_LABEL};
 
 /// The skin script lives in its own file so the settings it draws and the
@@ -70,6 +70,38 @@ pub fn apply_script(config: &Config) -> String {
 /// read list.
 pub fn parse_read_ids(text: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(text).unwrap_or_default()
+}
+
+/// Returns the per-subreddit view and sort choices the skin made since the
+/// last drain. Same pull model as the read ids.
+pub const TAKE_SUBREDDIT_PREFS_SCRIPT: &str = "window.__rddtwnd && window.__rddtwnd.takeSubredditPrefs ? window.__rddtwnd.takeSubredditPrefs() : []";
+
+/// One drained subreddit memory change. Missing fields leave the stored value
+/// alone.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct SubredditPrefPatch {
+    pub subreddit: String,
+    pub view: Option<ViewType>,
+    pub sort: Option<FeedSort>,
+}
+
+/// Reads the per-subreddit changes `takeSubredditPrefs` returns. Each entry is
+/// checked on its own: a malformed or unknown entry is dropped and the rest
+/// still apply.
+pub fn parse_subreddit_prefs(text: &str) -> Vec<SubredditPrefPatch> {
+    let items = match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Array(items)) => items,
+        _ => return Vec::new(),
+    };
+    items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<SubredditPrefPatch>(item).ok())
+        .filter(|patch| {
+            !patch.subreddit.trim().is_empty() && (patch.view.is_some() || patch.sort.is_some())
+        })
+        .take(50)
+        .collect()
 }
 
 fn wide(script: &str) -> Vec<u16> {
@@ -175,6 +207,55 @@ pub fn drain_read_ids(app: &AppHandle) {
     }
 }
 
+/// Pulls the per-subreddit view and sort choices made since the last call into
+/// the config. Runs from the existing shell timer next to the read id drain.
+pub fn drain_subreddit_prefs(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
+        return;
+    };
+    let script = wide(TAKE_SUBREDDIT_PREFS_SCRIPT);
+    let drain_app = app.clone();
+    let result = window.with_webview(move |platform| {
+        let controller = platform.controller();
+        let core = match unsafe { controller.CoreWebView2() } {
+            Ok(core) => core,
+            Err(error) => {
+                log::warn!("subreddit memory sync skipped, no core webview: {error}");
+                return;
+            }
+        };
+        let executed =
+            ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+                if !error_code.is_ok() {
+                    return Ok(());
+                }
+                let Some(text) = crate::webview_hooks::read_wide_const(result) else {
+                    return Ok(());
+                };
+                let patches = parse_subreddit_prefs(&text);
+                if !patches.is_empty() {
+                    crate::windowing::change_config(&drain_app, |config| {
+                        for patch in &patches {
+                            if let Some(view) = patch.view {
+                                config.skin.remember_view(&patch.subreddit, view);
+                            }
+                            if let Some(sort) = patch.sort {
+                                config.skin.remember_sort(&patch.subreddit, sort);
+                            }
+                        }
+                    });
+                }
+                Ok(())
+            }));
+        if let Err(error) = unsafe { core.ExecuteScript(PCWSTR(script.as_ptr()), &executed) } {
+            log::warn!("subreddit memory sync script not run: {error}");
+        }
+    });
+    if let Err(error) = result {
+        log::warn!("could not reach the webview to sync subreddit memory: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +342,37 @@ mod tests {
         assert!(SKIN_SCRIPT.contains("const SELECTORS = {"));
         assert!(SKIN_SCRIPT.contains("window.__rddtwnd = {"));
         assert!(SKIN_SCRIPT.contains("takeReadIds"));
+        assert!(SKIN_SCRIPT.contains("takeSubredditPrefs"));
+    }
+
+    #[test]
+    fn subreddit_pref_parsing_drops_bad_entries_one_by_one() {
+        let text = r#"[
+            {"subreddit":"rust","view":"small_card","sort":"new"},
+            {"subreddit":"Rust","view":"bogus"},
+            {"subreddit":"","view":"list"},
+            {"subreddit":"go"},
+            {"subreddit":"docs","sort":"stock"},
+            {"subreddit":"gallery","view":"gallery"}
+        ]"#;
+        let patches = parse_subreddit_prefs(text);
+        assert_eq!(patches.len(), 3);
+        assert_eq!(patches[0].subreddit, "rust");
+        assert_eq!(patches[0].view, Some(ViewType::SmallCard));
+        assert_eq!(patches[0].sort, Some(FeedSort::New));
+        assert_eq!(patches[1].subreddit, "docs");
+        assert_eq!(patches[1].view, None);
+        assert_eq!(patches[1].sort, Some(FeedSort::Stock));
+        assert_eq!(patches[2].view, Some(ViewType::Gallery));
+        assert_eq!(patches[2].sort, None);
+    }
+
+    #[test]
+    fn subreddit_pref_parsing_rejects_non_arrays() {
+        assert!(parse_subreddit_prefs("").is_empty());
+        assert!(parse_subreddit_prefs("null").is_empty());
+        assert!(parse_subreddit_prefs("{\"subreddit\":\"rust\"}").is_empty());
+        assert!(parse_subreddit_prefs("not json").is_empty());
+        assert!(parse_subreddit_prefs("[1, \"rust\"]").is_empty());
     }
 }

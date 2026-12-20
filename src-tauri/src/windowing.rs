@@ -743,6 +743,7 @@ fn start_threshold_watch(app: AppHandle) {
             let core = app.state::<AppCore>();
             if core.phase_now() == Phase::Visible {
                 crate::skin::drain_read_ids(&app);
+                crate::skin::drain_subreddit_prefs(&app);
             }
             let config = core.config_snapshot();
             if config.keep_ready || core.phase_now() != Phase::HiddenSuspended {

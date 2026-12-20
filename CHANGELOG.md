@@ -25,3 +25,9 @@ All notable changes to RddtWnd are listed here.
   `p`, `r`) and the tray Settings entry.
 - Default card layout is Cards, fixed height; feed sort is New; Recent first is
   on by default.
+- Added per-subreddit view and sort memory. The skin applies a subreddit's
+  remembered view and sort on load and on SPA navigation, writes changes back
+  through a drained pull channel, and `r` toggles the sort of the subreddit
+  feed in view. Recent first rewriting respects a remembered Stock or New sort.
+- Applied rustfmt output to the Rust sources after the first format check
+  failure.

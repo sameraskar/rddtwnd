@@ -44,6 +44,12 @@ window.
 - View types switch live from settings, the tray menu and the portrait bottom
   bar. Tray and settings changes persist; a choice made in the portrait bar
   lasts for the current page session and a tray or settings change overrides it.
+- Per-subreddit memory: a view or sort chosen on a subreddit feed is stored
+  for that subreddit and applied on the next visit. The skin writes the choice
+  through a pull channel the shell drains on its timer; the Rust navigation
+  hook and the in-page history hook both respect a remembered Stock or New
+  sort. Pressing `r` on a subreddit feed toggles that subreddit's sort; on
+  home, search and other routes it keeps toggling global Recent first.
 - Settings window: a local page opened from the tray. Changes apply live to the
   Reddit window and save immediately to the config file. Every setting can also
   be edited by hand in `%LOCALAPPDATA%\com.samer.rddtwnd\config.json`.

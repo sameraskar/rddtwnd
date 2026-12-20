@@ -149,6 +149,10 @@
     activePlayer: null,
     recentHooks: null,
     recentRedirect: null,
+    onRouteChange: null,
+    internalNav: false,
+    needsSortRefresh: null,
+    prefNew: [],
     media: null,
     localView: null,
     lastShellView: null,
@@ -781,6 +785,9 @@
     state.pendingPosts = [];
     state.pendingComments = [];
     state.pendingRoots = [];
+    state.prefNew = [];
+    state.needsSortRefresh = null;
+    state.internalNav = false;
     removeById("rddtwnd-style");
     removeById("rddtwnd-switcher-trigger");
     removeById("rddtwnd-thread-nav");
@@ -844,10 +851,29 @@
       { images: "in_app", gifs: "in_app", videos: "in_app", youtube: "in_app" },
       settings && settings.inline_media ? settings.inline_media : {}
     );
-    merged.subreddit_prefs =
+    const storedPrefs =
       settings && settings.subreddit_prefs && typeof settings.subreddit_prefs === "object"
         ? settings.subreddit_prefs
         : {};
+    merged.subreddit_prefs = Object.assign({}, storedPrefs);
+    const pending = readPendingPrefs();
+    let pendingChanged = false;
+    for (const name of Object.keys(pending)) {
+      const wanted = pending[name];
+      const stored =
+        storedPrefs[name] && typeof storedPrefs[name] === "object" ? storedPrefs[name] : {};
+      const unconfirmed = {};
+      if (wanted.view && stored.view !== wanted.view) unconfirmed.view = wanted.view;
+      if (wanted.sort && stored.sort !== wanted.sort) unconfirmed.sort = wanted.sort;
+      if (Object.keys(unconfirmed).length) {
+        merged.subreddit_prefs[name] = Object.assign({}, stored, unconfirmed);
+        state.prefNew.push(Object.assign({ subreddit: name }, unconfirmed));
+      } else {
+        delete pending[name];
+        pendingChanged = true;
+      }
+    }
+    if (pendingChanged) writePendingPrefs(pending);
     merged.card_buttons =
       Array.isArray(merged.card_buttons) && merged.card_buttons.length
         ? merged.card_buttons
@@ -1558,7 +1584,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     const html = document.documentElement;
     html.dataset.rddtwnd = "on";
     html.dataset.rddtwndTheme = resolveTheme(settings.theme);
-    html.dataset.rddtwndView = settings.view;
+    html.dataset.rddtwndView = activeView(settings);
     html.dataset.rddtwndThumbnails = settings.thumbnail_side;
     html.dataset.rddtwndLeftHanded = settings.left_handed ? "on" : "off";
     html.dataset.rddtwndPortrait = settings.portrait ? "on" : "off";
@@ -1659,6 +1685,62 @@ shreddit-post:has(+ .rddtwnd-actions),
     const ids = state.readNew.slice();
     state.readNew = [];
     return ids;
+  }
+
+  // Per-subreddit view and sort memory. The shell drains takeSubredditPrefs
+  // through ExecuteScript on its timer, like the read ids. A choice also goes
+  // into localStorage until the shell confirms it in the next settings push,
+  // so a navigation fired right after a choice carries it into the next page.
+  const PENDING_PREFS_KEY = "rddtwnd.subredditPrefs";
+
+  function readPendingPrefs() {
+    try {
+      if (!window.localStorage) return {};
+      const raw = window.localStorage.getItem(PENDING_PREFS_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const clean = {};
+      for (const name of Object.keys(parsed)) {
+        const entry = parsed[name];
+        if (!entry || typeof entry !== "object") continue;
+        const value = {};
+        if (VIEW_OPTIONS.some(([option]) => option === entry.view)) value.view = entry.view;
+        if (entry.sort === "new" || entry.sort === "stock") value.sort = entry.sort;
+        if (value.view || value.sort) clean[name] = value;
+      }
+      return clean;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function writePendingPrefs(pending) {
+    try {
+      if (!window.localStorage) return;
+      if (pending && Object.keys(pending).length) {
+        window.localStorage.setItem(PENDING_PREFS_KEY, JSON.stringify(pending));
+      } else {
+        window.localStorage.removeItem(PENDING_PREFS_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function rememberSubredditPref(name, patch) {
+    const settings = state.settings;
+    if (!settings || !name) return;
+    const prefs = (settings.subreddit_prefs = settings.subreddit_prefs || {});
+    const current = prefs[name] && typeof prefs[name] === "object" ? prefs[name] : {};
+    prefs[name] = Object.assign({}, current, patch);
+    const pending = readPendingPrefs();
+    pending[name] = Object.assign({}, pending[name] || {}, patch);
+    writePendingPrefs(pending);
+    state.prefNew.push(Object.assign({ subreddit: name }, patch));
+  }
+
+  function takeSubredditPrefs() {
+    const prefs = state.prefNew.slice();
+    state.prefNew = [];
+    return prefs;
   }
 
   function applyPostStates(post) {
@@ -1792,7 +1874,7 @@ shreddit-post:has(+ .rddtwnd-actions),
   function decoratePost(post, settings) {
     if (state.processed.has(post)) return;
     state.processed.add(post);
-    post.setAttribute("data-rddtwnd-card", settings.view);
+    post.setAttribute("data-rddtwnd-card", activeView(settings));
     const header = buildHeader(post);
     const actions = buildActions(post, settings);
     const parent = post.parentNode;
@@ -1967,8 +2049,122 @@ shreddit-post:has(+ .rddtwnd-actions),
     state.feedObserver = observer;
   }
 
-  function currentSortPath() {
+  function currentSubreddit() {
+    let pathname = (window.location && window.location.pathname) || "";
+    pathname = pathname.replace(/\/+$/, "");
+    const segments = pathname.split("/").filter(Boolean);
+    if (segments.length !== 2 && segments.length !== 3) return null;
+    if (segments[0].toLowerCase() !== "r") return null;
+    if (
+      segments.length === 3 &&
+      !/^(new|hot|top|rising|controversial|best)$/i.test(segments[2])
+    ) {
+      return null;
+    }
+    let name;
+    try {
+      name = decodeURIComponent(segments[1]).toLowerCase();
+    } catch (_) {
+      return null;
+    }
+    return /^[a-z0-9_]{2,30}$/.test(name) ? name : null;
+  }
+
+  function subredditPref(settings, name) {
+    if (!settings || !name) return null;
+    const prefs = settings.subreddit_prefs;
+    if (!prefs || typeof prefs !== "object") return null;
+    const entry = prefs[name];
+    return entry && typeof entry === "object" ? entry : null;
+  }
+
+  function sortForSubreddit(settings, name) {
+    const pref = subredditPref(settings, name);
+    if (pref && (pref.sort === "new" || pref.sort === "stock")) return pref.sort;
+    return settings && settings.feed_sort === "stock" ? "stock" : "new";
+  }
+
+  function currentSortPath(name) {
+    if (name) {
+      const pref = subredditPref(state.settings, name);
+      if (pref && (pref.sort === "new" || pref.sort === "stock")) {
+        return pref.sort === "new" ? "new/" : "";
+      }
+    }
     return state.settings && state.settings.feed_sort === "new" ? "new/" : "";
+  }
+
+  function viewForSubreddit(settings, name) {
+    const pref = subredditPref(settings, name);
+    if (pref && VIEW_OPTIONS.some(([value]) => value === pref.view)) return pref.view;
+    if (state.localView) return state.localView;
+    return settings.view;
+  }
+
+  function activeView(settings) {
+    return viewForSubreddit(settings, currentSubreddit());
+  }
+
+  // Remembered sort for the subreddit a URL is about to open, if any. Only a
+  // plain /r/<name> feed carries a memory; home, search and posts use the
+  // global setting.
+  function prefSortForUrl(settings, input) {
+    let url;
+    try {
+      url = new URL(input);
+    } catch (_) {
+      return null;
+    }
+    const segments = url.pathname.split("/").filter(Boolean);
+    if (segments.length !== 2 || segments[0].toLowerCase() !== "r") return null;
+    const pref = subredditPref(settings, segments[1].toLowerCase());
+    return pref && (pref.sort === "new" || pref.sort === "stock") ? pref.sort : null;
+  }
+
+  function applyRoute() {
+    const settings = state.settings;
+    if (!settings || !settings.enabled) return;
+    const subreddit = currentSubreddit();
+    const view = activeView(settings);
+    writeFlags(settings);
+    const html = document.documentElement;
+    if (html) {
+      html.dataset.rddtwndSort = subreddit
+        ? sortForSubreddit(settings, subreddit)
+        : settings.feed_sort;
+    }
+    for (const post of allPosts()) post.setAttribute("data-rddtwnd-card", view);
+    const select = byId("rddtwnd-portrait-view");
+    if (select) select.value = view;
+    const pending = readPendingPrefs();
+    const pendingSort = subreddit && pending[subreddit] ? pending[subreddit].sort : null;
+    const pathname = (window.location && window.location.pathname) || "";
+    const base = subreddit ? "https://www.reddit.com/r/" + encodeURIComponent(subreddit) + "/" : "";
+    if (
+      subreddit &&
+      pendingSort === "stock" &&
+      /^\/r\/[^/]+\/new\/?$/i.test(pathname) &&
+      state.needsSortRefresh !== subreddit
+    ) {
+      state.needsSortRefresh = subreddit;
+      try {
+        state.internalNav = true;
+        if (window.history && typeof window.history.replaceState === "function") {
+          window.history.replaceState(null, "", base);
+        }
+      } catch (_) {
+      } finally {
+        state.internalNav = false;
+      }
+    } else if (subreddit && state.needsSortRefresh === subreddit) {
+      const pref = subredditPref(settings, subreddit);
+      if (!pendingSort && pref && pref.sort === "stock") {
+        state.needsSortRefresh = null;
+        try {
+          window.location.href = base;
+        } catch (_) {}
+      }
+    }
   }
 
   function collectSubreddits(settings) {
@@ -2035,7 +2231,7 @@ shreddit-post:has(+ .rddtwnd-actions),
     const go = (name) => {
       closeSwitcher();
       window.location.href =
-        "https://www.reddit.com/r/" + encodeURIComponent(name) + "/" + currentSortPath();
+        "https://www.reddit.com/r/" + encodeURIComponent(name) + "/" + currentSortPath(name);
     };
     const render = (query) => {
       const q = query.toLowerCase();
@@ -2280,6 +2476,8 @@ shreddit-post:has(+ .rddtwnd-actions),
     if (!settings || !VIEW_OPTIONS.some(([value]) => value === view)) return;
     state.localView = view;
     settings.view = view;
+    const subreddit = currentSubreddit();
+    if (subreddit) rememberSubredditPref(subreddit, { view: view });
     writeFlags(settings);
     writeStyle(settings);
     for (const post of allPosts()) post.setAttribute("data-rddtwnd-card", view);
@@ -2327,7 +2525,7 @@ shreddit-post:has(+ .rddtwnd-actions),
       option.textContent = label;
       view.appendChild(option);
     }
-    view.value = settings.view;
+    view.value = activeView(settings);
     view.addEventListener("change", () => setLocalView(view.value));
     bar.appendChild(view);
     document.body.appendChild(bar);
@@ -2396,6 +2594,7 @@ shreddit-post:has(+ .rddtwnd-actions),
       const latest = state.settings;
       if (!latest || !latest.enabled) return;
       scan();
+      applyRoute();
       ensurePortraitBar(latest);
       ensureSwitcherTrigger(latest);
       ensurePortraitButton(latest);
@@ -2487,24 +2686,30 @@ shreddit-post:has(+ .rddtwnd-actions),
     return null;
   }
 
+  // Navigation hooks run while the skin is on: they apply per-subreddit view
+  // and sort on every SPA route change, and rewrite feed URLs for recent first
+  // unless that subreddit remembers Stock.
   function installRecentHooks(settings) {
-    const enabled = settings && settings.recent_first !== false;
     const loc = window.location;
-    if (!enabled) {
+    if (!settings || !settings.enabled) {
       removeRecentHooks();
       return;
     }
     if (!loc || !window.history) return;
     if (typeof window.history.pushState !== "function") return;
+    state.onRouteChange = applyRoute;
     const redirect = (href) => {
       const current = state.settings;
-      if (!current || current.recent_first === false) return false;
+      if (!current) return false;
       let absolute;
       try {
         absolute = new URL(href, loc.href).href;
       } catch (_) {
         return false;
       }
+      const sort = prefSortForUrl(current, absolute);
+      if (sort === "stock") return false;
+      if (sort !== "new" && current.recent_first === false) return false;
       const mapped = recentTarget(absolute, true);
       if (!mapped) return false;
       try {
@@ -2520,19 +2725,24 @@ shreddit-post:has(+ .rddtwnd-actions),
         onPop: null,
       };
       window.history.pushState = function (data, unused, url) {
-        if (url !== undefined && url !== null && state.recentRedirect) {
+        if (!state.internalNav && url !== undefined && url !== null && state.recentRedirect) {
           if (state.recentRedirect(String(url))) return undefined;
         }
-        return hooks.push.apply(this, arguments);
+        const result = hooks.push.apply(this, arguments);
+        if (!state.internalNav && state.onRouteChange) state.onRouteChange();
+        return result;
       };
       window.history.replaceState = function (data, unused, url) {
-        if (url !== undefined && url !== null && state.recentRedirect) {
+        if (!state.internalNav && url !== undefined && url !== null && state.recentRedirect) {
           if (state.recentRedirect(String(url))) return undefined;
         }
-        return hooks.replace.apply(this, arguments);
+        const result = hooks.replace.apply(this, arguments);
+        if (!state.internalNav && state.onRouteChange) state.onRouteChange();
+        return result;
       };
       hooks.onPop = () => {
-        if (state.recentRedirect) state.recentRedirect(loc.href);
+        if (state.recentRedirect && state.recentRedirect(loc.href)) return;
+        if (!state.internalNav && state.onRouteChange) state.onRouteChange();
       };
       try {
         window.addEventListener("popstate", hooks.onPop);
@@ -2544,14 +2754,19 @@ shreddit-post:has(+ .rddtwnd-actions),
       here = recentTarget(loc.href, true);
     } catch (_) {}
     if (here) {
-      try {
-        loc.replace(here);
-      } catch (_) {}
+      const sort = prefSortForUrl(state.settings, loc.href);
+      const allowed = sort === "new" || (sort !== "stock" && settings.recent_first !== false);
+      if (allowed) {
+        try {
+          loc.replace(here);
+        } catch (_) {}
+      }
     }
   }
 
   function removeRecentHooks() {
     state.recentRedirect = null;
+    state.onRouteChange = null;
     const hooks = state.recentHooks;
     if (!hooks) return;
     state.recentHooks = null;
@@ -2979,8 +3194,9 @@ shreddit-post:has(+ .rddtwnd-actions),
 
   // ---- Keyboard shortcuts --------------------------------------------------
   // j/k move between posts, o or Enter open, u/d vote, c opens comments, s
-  // shares, p toggles portrait mode and r toggles Recent first. Typing in any
-  // field, dialog or media overlay leaves the keys with Reddit.
+  // shares, p toggles portrait mode and r toggles Recent first (the
+  // subreddit's remembered sort on a subreddit feed). Typing in any field,
+  // dialog or media overlay leaves the keys with Reddit.
   function shortcutTyping(event) {
     const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
     for (const node of path) {
@@ -3199,15 +3415,32 @@ shreddit-post:has(+ .rddtwnd-actions),
     }
     if (key === "r") {
       event.preventDefault();
-      sendPageAction("recent-first");
+      const settings = state.settings;
+      const subreddit = currentSubreddit();
+      if (subreddit && settings) {
+        const next = sortForSubreddit(settings, subreddit) === "new" ? "stock" : "new";
+        rememberSubredditPref(subreddit, { sort: next });
+        applyRoute();
+        const path = (window.location && window.location.pathname) || "";
+        const onNew = /^\/r\/[^/]+\/new\/?$/i.test(path);
+        const base = "https://www.reddit.com/r/" + encodeURIComponent(subreddit) + "/";
+        if (next === "new" && !onNew) {
+          window.location.href = base + "new/";
+        } else if (next === "stock" && onNew) {
+          window.location.href = base;
+        }
+      } else {
+        sendPageAction("recent-first");
+      }
     }
   }
 
   window.__rddtwnd = {
-    version: 2,
+    version: 3,
     apply,
     destroy,
     takeReadIds,
+    takeSubredditPrefs,
     selectors: SELECTORS,
     pure: {
       entryMatches,
@@ -3221,6 +3454,12 @@ shreddit-post:has(+ .rddtwnd-actions),
       isNoiseControl,
       railHeadingKind,
       recentUrl: (input, enabled = true) => recentTarget(input, enabled),
+      currentSubreddit,
+      sortForSubreddit,
+      viewForSubreddit,
+      prefSortForUrl,
+      readPendingPrefs,
+      rememberSubredditPref,
       mediaAllowed: (video, settings) =>
         isGifVideo(video)
           ? Boolean(settings.autoplay_gifs && settings.autoplay_videos)

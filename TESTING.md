@@ -15,8 +15,9 @@ Unit tests cover the navigation allowlist (including lookalike hosts and page
 action URLs), the permission decisions for every request kind, the hotkey
 fallback order, the settings file and skin defaults, the settings patch rules
 and window label guard, portrait geometry, recent first URL mapping, the
-lifecycle state machine, download naming, log redaction and the click
-forwarding script.
+per-subreddit feed detection and sort override, the drained subreddit pref
+parser, the lifecycle state machine, download naming, log redaction and the
+click forwarding script.
 
 Toolchain free checks run before a commit:
 

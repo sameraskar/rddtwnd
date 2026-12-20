@@ -113,6 +113,43 @@ pub fn recent_url(input: &str, enabled: bool) -> Option<String> {
     None
 }
 
+/// The plain subreddit feed a URL points at, as a normalised key, or `None`
+/// for home, search, posts and every other route. Used to look up the
+/// per-subreddit sort memory before recent first rewrites a navigation.
+pub fn subreddit_feed(input: &str) -> Option<String> {
+    let url = Url::parse(input).ok()?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return None;
+    }
+    if !url.host_str().map(feed_host).unwrap_or(false) {
+        return None;
+    }
+    if url.query_pairs().any(|(key, _)| key.eq_ignore_ascii_case("sort")) {
+        return None;
+    }
+    let path = url.path_segments()?;
+    let segments: Vec<&str> = path.filter(|segment| !segment.is_empty()).collect();
+    if segments.len() != 2 || !segments[0].eq_ignore_ascii_case("r") {
+        return None;
+    }
+    crate::config::subreddit_key(segments[1])
+}
+
+/// Recent first after applying a remembered per-subreddit sort. `Stock` never
+/// rewrites, `New` rewrites even when the global toggle is off, and `None`
+/// keeps the global toggle.
+pub fn recent_url_with_sort(
+    input: &str,
+    recent_first: bool,
+    subreddit_sort: Option<crate::config::FeedSort>,
+) -> Option<String> {
+    match subreddit_sort {
+        Some(crate::config::FeedSort::Stock) => None,
+        Some(crate::config::FeedSort::New) => recent_url(input, true),
+        None => recent_url(input, recent_first),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +343,29 @@ mod tests {
             Some("https://www.reddit.com/r/rust/Search/?q=x&sort=new")
         );
         assert_eq!(map("https://www.reddit.com/r/rust/comments/1/Title/"), None);
+    }
+
+    #[test]
+    fn subreddit_feed_names_only_plain_subreddit_feeds() {
+        assert_eq!(subreddit_feed("https://www.reddit.com/r/Rust/").as_deref(), Some("rust"));
+        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust").as_deref(), Some("rust"));
+        assert_eq!(subreddit_feed("https://www.reddit.com/"), None);
+        assert_eq!(subreddit_feed("https://www.reddit.com/new/"), None);
+        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust/new/"), None);
+        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust/comments/1/t/"), None);
+        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust/search/?q=a"), None);
+        assert_eq!(subreddit_feed("https://example.com/r/rust/"), None);
+        assert_eq!(subreddit_feed("https://www.reddit.com/r/rust/?sort=hot"), None);
+    }
+
+    #[test]
+    fn remembered_sort_overrides_the_global_recent_first_toggle() {
+        use crate::config::FeedSort;
+        let bare = "https://www.reddit.com/r/rust/";
+        let new = Some("https://www.reddit.com/r/rust/new/".to_string());
+        assert_eq!(recent_url_with_sort(bare, true, Some(FeedSort::Stock)), None);
+        assert_eq!(recent_url_with_sort(bare, false, None), None);
+        assert_eq!(recent_url_with_sort(bare, false, Some(FeedSort::New)), new);
+        assert_eq!(recent_url_with_sort(bare, true, None), new);
     }
 }
