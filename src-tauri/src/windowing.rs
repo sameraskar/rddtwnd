@@ -482,6 +482,9 @@ fn start_threshold_watch(app: AppHandle) {
         thread::sleep(Duration::from_secs(15));
         {
             let core = app.state::<AppCore>();
+            if core.phase_now() == Phase::Visible {
+                crate::skin::drain_read_ids(&app);
+            }
             let config = core.config_snapshot();
             if config.keep_ready || core.phase_now() != Phase::HiddenSuspended {
                 continue;

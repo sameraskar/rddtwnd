@@ -4,8 +4,9 @@
 //! document before the page's own scripts, so there is no flash of stock
 //! Reddit. The same script carries the current settings as JSON and defines
 //! `window.__rddtwnd.apply(state)`. Live changes from the tray or the settings
-//! window call that function through ExecuteScript. The page never talks back:
-//! the script only reads the page and edits its own nodes.
+//! window call that function through ExecuteScript. The page never talks
+//! back: the shell reads new read post ids out of the page on its own timer
+//! with ExecuteScript, and the page can only edit its own nodes.
 
 use tauri::{AppHandle, Manager};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
@@ -24,12 +25,19 @@ pub const SKIN_SCRIPT: &str = include_str!("../skin/rddtwnd.js");
 /// The placeholder in the script that the JSON state replaces.
 const STATE_PLACEHOLDER: &str = "/*__RDDTWND_STATE__*/null";
 
+/// Returns the post ids the user marked read since the last drain. The shell
+/// pulls this with ExecuteScript; nothing in the page pushes to the shell.
+pub const TAKE_READ_IDS_SCRIPT: &str =
+    "window.__rddtwnd && window.__rddtwnd.takeReadIds ? window.__rddtwnd.takeReadIds() : []";
+
 const STARTUP: &str = "startup";
 const UPDATE: &str = "update";
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 struct PageState<'a> {
     settings: &'a SkinSettings,
+    portrait: bool,
+    read_ids: &'a [String],
 }
 
 /// The state object the page receives, as JSON. One place builds it, so the
@@ -37,6 +45,8 @@ struct PageState<'a> {
 pub fn state_json(config: &Config) -> String {
     let state = PageState {
         settings: &config.skin,
+        portrait: false,
+        read_ids: &config.read_post_ids,
     };
     serde_json::to_string(&state).unwrap_or_else(|_| "null".to_string())
 }
@@ -53,6 +63,13 @@ pub fn apply_script(config: &Config) -> String {
         "window.__rddtwnd && window.__rddtwnd.apply({});",
         state_json(config)
     )
+}
+
+/// Reads the JSON array `takeReadIds` returns. Anything that is not an array
+/// of strings counts as no ids, so a half loaded page can never corrupt the
+/// read list.
+pub fn parse_read_ids(text: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(text).unwrap_or_default()
 }
 
 fn wide(script: &str) -> Vec<u16> {
@@ -95,7 +112,7 @@ fn run(core: &ICoreWebView2, script: &[u16], reason: &'static str) {
     }
 }
 
-/// Pushes the current settings into the live page. Called on every config
+/// Pushes the current settings into the live page. Called on every skin
 /// change, so the tray and the settings window apply without a reload.
 pub fn push(app: &AppHandle) {
     let config = app.state::<AppCore>().config_snapshot();
@@ -112,6 +129,46 @@ pub fn push(app: &AppHandle) {
     });
     if let Err(error) = result {
         log::warn!("could not reach the webview to update the skin: {error}");
+    }
+}
+
+/// Pulls the post ids marked read since the last call into the config. Runs
+/// from the existing shell timer; a closed or suspended webview simply yields
+/// nothing.
+pub fn drain_read_ids(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
+        return;
+    };
+    let script = wide(TAKE_READ_IDS_SCRIPT);
+    let drain_app = app.clone();
+    let result = window.with_webview(move |platform| {
+        let controller = platform.controller();
+        let core = match unsafe { controller.CoreWebView2() } {
+            Ok(core) => core,
+            Err(error) => {
+                log::warn!("read sync skipped, no core webview: {error}");
+                return;
+            }
+        };
+        let executed = ExecuteScriptCompletedHandler::create(Box::new(move |error_code, result| {
+            if !error_code.is_ok() {
+                return Ok(());
+            }
+            let Some(text) = crate::webview_hooks::read_wide_const(result) else {
+                return Ok(());
+            };
+            let ids = parse_read_ids(&text);
+            if !ids.is_empty() {
+                crate::windowing::change_config(&drain_app, |config| config.remember_read(&ids));
+            }
+            Ok(())
+        }));
+        if let Err(error) = unsafe { core.ExecuteScript(PCWSTR(script.as_ptr()), &executed) } {
+            log::warn!("read sync script not run: {error}");
+        }
+    });
+    if let Err(error) = result {
+        log::warn!("could not reach the webview to sync read posts: {error}");
     }
 }
 
@@ -141,6 +198,17 @@ mod tests {
     }
 
     #[test]
+    fn read_post_ids_travel_with_the_page_state() {
+        let mut config = Config::default();
+        config.remember_read(&["t3_abc".to_string(), "t3_def".to_string()]);
+        let json = state_json(&config);
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("state is valid JSON");
+        assert_eq!(parsed["read_ids"][0], "t3_abc");
+        assert_eq!(parsed["read_ids"][1], "t3_def");
+        assert_eq!(parsed["portrait"], serde_json::Value::Bool(false));
+    }
+
+    #[test]
     fn quotes_and_backslashes_in_settings_are_json_escaped() {
         let mut config = Config::default();
         config.skin.filters.keywords.push("say \"hi\" \\</script>".to_string());
@@ -158,8 +226,23 @@ mod tests {
     }
 
     #[test]
+    fn read_ids_parsing_accepts_only_a_string_array() {
+        assert_eq!(
+            parse_read_ids("[\"t3_a\",\"t3_b\"]"),
+            vec!["t3_a".to_string(), "t3_b".to_string()]
+        );
+        assert!(parse_read_ids("[]").is_empty());
+        assert!(parse_read_ids("").is_empty());
+        assert!(parse_read_ids("null").is_empty());
+        assert!(parse_read_ids("{\"a\":1}").is_empty());
+        assert!(parse_read_ids("[1, 2]").is_empty());
+        assert!(parse_read_ids("not json").is_empty());
+    }
+
+    #[test]
     fn the_skin_script_keeps_its_selectors_in_one_object() {
         assert!(SKIN_SCRIPT.contains("const SELECTORS = {"));
         assert!(SKIN_SCRIPT.contains("window.__rddtwnd = {"));
+        assert!(SKIN_SCRIPT.contains("takeReadIds"));
     }
 }

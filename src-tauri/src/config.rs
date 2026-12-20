@@ -123,6 +123,8 @@ impl Default for Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
+    /// Follow Reddit's own light or dark appearance.
+    Follow,
     Light,
     #[default]
     Night,
