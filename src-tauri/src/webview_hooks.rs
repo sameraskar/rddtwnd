@@ -431,17 +431,6 @@ pub(crate) fn read_wide(
     text.filter(|text| !text.is_empty())
 }
 
-/// Reads a WebView2 owned wide string handed back as a `PCWSTR`, such as the
-/// result of ExecuteScript, and frees it the same way `read_wide` does.
-pub(crate) fn read_wide_const(value: PCWSTR) -> Option<String> {
-    if value.is_null() {
-        return None;
-    }
-    let text = unsafe { value.to_string() }.ok();
-    unsafe { CoTaskMemFree(Some(value.as_ptr() as *const std::ffi::c_void)) };
-    text.filter(|text| !text.is_empty())
-}
-
 fn download_url(operation: Option<&ICoreWebView2DownloadOperation>) -> Option<Url> {
     let operation = operation?;
     read_wide(|uri| unsafe { operation.Uri(uri) })?.parse().ok()

@@ -187,10 +187,10 @@ pub fn drain_read_ids(app: &AppHandle) {
                 if !error_code.is_ok() {
                     return Ok(());
                 }
-                let Some(text) = crate::webview_hooks::read_wide_const(result) else {
+                if result.is_empty() {
                     return Ok(());
-                };
-                let ids = parse_read_ids(&text);
+                }
+                let ids = parse_read_ids(&result);
                 if !ids.is_empty() {
                     crate::windowing::change_config(&drain_app, |config| {
                         config.remember_read(&ids)
@@ -229,10 +229,10 @@ pub fn drain_subreddit_prefs(app: &AppHandle) {
                 if !error_code.is_ok() {
                     return Ok(());
                 }
-                let Some(text) = crate::webview_hooks::read_wide_const(result) else {
+                if result.is_empty() {
                     return Ok(());
-                };
-                let patches = parse_subreddit_prefs(&text);
+                }
+                let patches = parse_subreddit_prefs(&result);
                 if !patches.is_empty() {
                     crate::windowing::change_config(&drain_app, |config| {
                         for patch in &patches {
