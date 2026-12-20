@@ -976,7 +976,7 @@ mod tests {
             view: ViewType::Gallery,
             ..SkinSettings::default()
         };
-        assert!(skin.subreddit_prefs.get("rust").is_none());
+        assert!(!skin.subreddit_prefs.contains_key("rust"));
         skin.remember_view("r/Rust", ViewType::List);
         skin.remember_sort("Rust", FeedSort::Stock);
         assert_eq!(
@@ -986,7 +986,7 @@ mod tests {
                 sort: Some(FeedSort::Stock),
             })
         );
-        assert!(skin.subreddit_prefs.get("golang").is_none());
+        assert!(!skin.subreddit_prefs.contains_key("golang"));
         assert_eq!(skin.view, ViewType::Gallery);
         assert!(subreddit_key("r/").is_none());
         assert_eq!(subreddit_key(" R/Rust "), Some("rust".to_string()));
